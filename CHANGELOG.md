@@ -38,7 +38,8 @@ _None._
 
 ### New Features
 
-_None._
+- Add `scan_shipped_secrets`, which fails when an `.xcarchive.zip`, `.ipa` or `.app` ships a credential missing from the app's reviewed baseline, reporting findings by digest rather than value. [#276]
+- Add `install_trufflehog_binary`, which installs a version-pinned TruffleHog after verifying its SHA-256. [#276]
 
 ### Bug Fixes
 
