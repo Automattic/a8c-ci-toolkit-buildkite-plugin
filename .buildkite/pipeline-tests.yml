@@ -233,3 +233,31 @@ steps:
         notify:
           - github_commit_status:
               context: "install_a8c-secrets_binary Tests: macOS"
+
+  - group: ":lock: scan_shipped_secrets Tests"
+    if_changed:
+      - bin/{scan_shipped_secrets,install_trufflehog_binary,hash_file}
+      - lib/scan_shipped_secrets.rb
+      - lib/shipped_secrets/**
+      - tests/test_scan_shipped_secrets.rb
+      - tests/scan_shipped_secrets/**
+      - Makefile
+      - .ruby-version
+      - .buildkite/pipeline-tests.yml
+      - .buildkite/shared-pipeline-vars
+    steps:
+      - label: ":linux: Specs with TruffleHog"
+        command: make rspec-scan-shipped-secrets
+        agents:
+          queue: default
+        notify:
+          - github_commit_status:
+              context: "scan_shipped_secrets Tests: Linux"
+
+      - label: ":apple: Install TruffleHog and scan"
+        command: tests/scan_shipped_secrets/test_on_agent.sh
+        agents:
+          queue: mac
+        notify:
+          - github_commit_status:
+              context: "scan_shipped_secrets Tests: macOS"
