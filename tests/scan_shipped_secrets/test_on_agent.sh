@@ -54,4 +54,5 @@ export GEM_HOME="$work/gems"
 export PATH="$work/bin:$GEM_HOME/bin:$PATH"
 "$REPO_ROOT/bin/install_trufflehog_binary" --install-dir "$work/bin"
 gem install --no-document --version 3.13.0 rspec
-TRUFFLEHOG_REQUIRED=1 rspec "$REPO_ROOT/tests/test_scan_shipped_secrets.rb"
+# Match the public wrapper's Ruby encoding even when the agent starts in a C locale.
+TRUFFLEHOG_REQUIRED=1 ruby -EUTF-8 -S rspec "$REPO_ROOT/tests/test_scan_shipped_secrets.rb"
