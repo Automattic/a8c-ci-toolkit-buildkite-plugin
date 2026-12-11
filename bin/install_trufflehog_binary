@@ -1,0 +1,193 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Script: install_trufflehog_binary
+#
+# Description:
+#   Installs the `trufflehog` CLI on a CI agent, pinned to a known release and
+#   verified against a vendored SHA-256 checksum before it is put on disk.
+#
+#   Bumping the version: update `TRUFFLEHOG_VERSION` and every `TRUFFLEHOG_CHECKSUM_*`
+#   constant together, copying them from the release's `trufflehog_<version>_checksums.txt`
+#   at https://github.com/trufflesecurity/trufflehog/releases. Then check whether
+#   `lib/shipped_secrets/binary_inputs.rb` still needs its Mach-O strings pre-pass.
+#
+# Usage:
+#   install_trufflehog_binary [--os <os>] [--arch <arch>] [--install-dir <path>]
+#
+# Options:
+#   --os <os>              Target platform, in `uname -s` form (e.g. `Darwin`). Defaults
+#                          to the host's.
+#   --arch <arch>          Target architecture, in `uname -m` form (e.g. `arm64`).
+#                          Defaults to the host's.
+#   --install-dir <path>   Directory to install the binary into. Defaults to
+#                          `/usr/local/bin` when writable, otherwise `$HOME/.local/bin`.
+#   -h, --help             Print usage and exit.
+#
+# Examples:
+#   install_trufflehog_binary
+#   install_trufflehog_binary --install-dir "$(mktemp -d)"
+#
+# Notes:
+#   macOS and Linux only. A failed download is retried, since the releases CDN is
+#   occasionally flaky.
+#
+# Returns:
+#   0 on success; 1 on usage, download, checksum or extraction error; 2 on an
+#   unsupported platform.
+#
+# Requirements:
+#   `curl`, `tar`, `install`, `uname`, and the toolkit's own `hash_file` helper.
+
+TRUFFLEHOG_VERSION="3.99.7"
+TRUFFLEHOG_CHECKSUM_DARWIN_ARM64="5540ef352fc88b1f580e91603689782c0107ca7d4a96c1aeb2714b3a98c766ce"
+TRUFFLEHOG_CHECKSUM_DARWIN_AMD64="6bdbc7b0aaeefcb50275036b49be1a3561b3c2e5902879300339abf9c64914c0"
+TRUFFLEHOG_CHECKSUM_LINUX_AMD64="bdbea0508e439b144f49de14e775908de5f902f3d14ea7ae8354bae72b0b72ef"
+TRUFFLEHOG_CHECKSUM_LINUX_ARM64="3060f7c9f18c70afdc432984cacabdd1e9103729b5d5fee7fb6755a90d1c59d4"
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# The trap runs in the global scope where main's locals are gone, so this has to live out here.
+TMP_DIR=""
+cleanup() {
+	if [[ -n "$TMP_DIR" ]]; then
+		rm -rf "$TMP_DIR"
+	fi
+}
+trap cleanup EXIT
+
+usage() {
+	echo "usage: install_trufflehog_binary [--os <os>] [--arch <arch>] [--install-dir <path>]"
+}
+
+# Maps `uname -s` / `uname -m` to the `<os>_<arch>` suffix of the release assets.
+resolve_platform() {
+	local os="$1" arch="$2"
+	case "$os-$arch" in
+		Darwin-arm64) echo "darwin_arm64" ;;
+		Darwin-x86_64) echo "darwin_amd64" ;;
+		Linux-x86_64) echo "linux_amd64" ;;
+		Linux-aarch64 | Linux-arm64) echo "linux_arm64" ;;
+		*) return 1 ;;
+	esac
+}
+
+expected_checksum() {
+	case "$1" in
+		darwin_arm64) echo "$TRUFFLEHOG_CHECKSUM_DARWIN_ARM64" ;;
+		darwin_amd64) echo "$TRUFFLEHOG_CHECKSUM_DARWIN_AMD64" ;;
+		linux_amd64) echo "$TRUFFLEHOG_CHECKSUM_LINUX_AMD64" ;;
+		linux_arm64) echo "$TRUFFLEHOG_CHECKSUM_LINUX_ARM64" ;;
+		*) return 1 ;;
+	esac
+}
+
+download() {
+	local url="$1" destination="$2" attempts="${3:-3}" retry_delay="${4:-2}" attempt=1
+	while true; do
+		if curl --location --silent --show-error --fail --connect-timeout 10 --max-time 120 --output "$destination" "$url"; then
+			return 0
+		fi
+		if [[ "$attempt" -ge "$attempts" ]]; then
+			return 1
+		fi
+		echo "Download attempt $attempt of $attempts failed, retrying in ${retry_delay}s..." >&2
+		sleep "$retry_delay"
+		attempt=$((attempt + 1))
+	done
+}
+
+resolve_install_dir() {
+	local override="${1:-}"
+	if [[ -n "$override" ]]; then
+		echo "$override"
+	elif [[ -w "/usr/local/bin" ]]; then
+		echo "/usr/local/bin"
+	else
+		echo "$HOME/.local/bin"
+	fi
+}
+
+main() {
+	local os="" arch="" install_dir=""
+	while [[ $# -gt 0 ]]; do
+		case "$1" in
+			-h | --help)
+				usage
+				return 0
+				;;
+			--os | --arch | --install-dir)
+				if [[ $# -lt 2 ]]; then
+					echo "Error: missing value for '$1'." >&2
+					usage >&2
+					return 1
+				fi
+				case "$1" in
+					--os) os="$2" ;;
+					--arch) arch="$2" ;;
+					--install-dir) install_dir="$2" ;;
+				esac
+				shift 2
+				;;
+			*)
+				echo "Error: unknown option '$1'." >&2
+				usage >&2
+				return 1
+				;;
+		esac
+	done
+
+	echo "--- :pig_nose: Installing TruffleHog $TRUFFLEHOG_VERSION"
+
+	local platform checksum
+	os="${os:-$(uname -s)}"
+	arch="${arch:-$(uname -m)}"
+	if ! platform="$(resolve_platform "$os" "$arch")"; then
+		echo "Unsupported platform for TruffleHog: os=$os arch=$arch" >&2
+		return 2
+	fi
+	checksum="$(expected_checksum "$platform")"
+
+	local tarball url
+	tarball="trufflehog_${TRUFFLEHOG_VERSION}_${platform}.tar.gz"
+	url="https://github.com/trufflesecurity/trufflehog/releases/download/v${TRUFFLEHOG_VERSION}/${tarball}"
+	install_dir="$(resolve_install_dir "$install_dir")"
+	TMP_DIR="$(mktemp -d)"
+
+	echo "Downloading $tarball..."
+	if ! download "$url" "$TMP_DIR/$tarball"; then
+		echo "Failed to download $tarball from $url" >&2
+		return 1
+	fi
+
+	echo "Verifying checksum..."
+	local actual
+	actual="$("$SCRIPT_DIR/hash_file" "$TMP_DIR/$tarball")"
+	if [[ "$actual" != "$checksum" ]]; then
+		echo "Checksum mismatch for $tarball" >&2
+		echo "  expected: $checksum" >&2
+		echo "  actual:   $actual" >&2
+		return 1
+	fi
+
+	tar -xzf "$TMP_DIR/$tarball" -C "$TMP_DIR" trufflehog
+
+	local install_path="$install_dir/trufflehog"
+	echo "Installing to $install_path..."
+	mkdir -p "$install_dir"
+	install -m 755 "$TMP_DIR/trufflehog" "$install_path"
+
+	if [[ "$platform" == "$(resolve_platform "$(uname -s)" "$(uname -m)")" ]]; then
+		"$install_path" --version
+	fi
+	if [[ ":$PATH:" != *":$install_dir:"* ]]; then
+		echo "Note: $install_dir is not on your PATH. Add it with:"
+		echo "  export PATH=\"$install_dir:\$PATH\""
+	fi
+}
+
+# Run installation only when invoked as a command.
+if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
+	main "$@"
+fi

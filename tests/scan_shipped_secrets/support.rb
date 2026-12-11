@@ -1,0 +1,85 @@
+# frozen_string_literal: true
+
+require 'fileutils'
+require 'open3'
+require 'tmpdir'
+require 'zlib'
+require_relative '../../lib/shipped_secrets/baseline'
+require_relative '../../lib/shipped_secrets/scanner'
+
+# Inputs for the `scan_shipped_secrets` specs.
+module ShippedSecretsFixtures
+  BIN = File.expand_path('../../bin/scan_shipped_secrets', __dir__)
+  MACH_O_HEADER = "\xCF\xFA\xED\xFE\x0C\x00\x00\x01".b
+  # Shaped like a Zendesk API token; not a real one.
+  FAKE_TOKEN = Digest::SHA256.hexdigest('synthetic scanner fixture')[0, 40]
+  BINARY = "#{MACH_O_HEADER}#{"\0" * 64}zendesk\0#{FAKE_TOKEN}\0".b
+
+  def scan(*inputs, baseline:, trufflehog: 'trufflehog', chdir: Dir.pwd)
+    Open3.capture2e({ 'RBENV_VERSION' => nil }, BIN, '--trufflehog', trufflehog, '--baseline', baseline, *inputs, chdir: chdir)
+  end
+
+  def write(dir, name, content)
+    path = File.join(dir, name)
+    FileUtils.mkdir_p(File.dirname(path))
+    File.binwrite(path, content)
+    path
+  end
+
+  def write_plist_fixture(app, kind, value: '')
+    path = File.join(app, 'Shared.plist')
+    FileUtils.mkdir_p(app)
+    _, status = Open3.capture2('python3', '-I', File.join(__dir__, 'plist_fixture.py'), kind, path, stdin_data: value)
+    raise 'Could not create plist fixture' unless status.success?
+  end
+
+  def empty_baseline(dir)
+    write(dir, 'baseline.yml', '[]')
+  end
+
+  def stub_trufflehog(dir, command)
+    trufflehog = write(dir, 'trufflehog', "#!/bin/sh\n#{command}\nexit 0\n")
+    File.chmod(0o755, trufflehog)
+    trufflehog
+  end
+
+  def fake_app(dir, name)
+    app = File.join(dir, name)
+    write(app, File.basename(name, '.app'), BINARY)
+    app
+  end
+
+  def fake_archive(dir, binary_path: 'Products/Applications/demo.app/demo')
+    write_zip(File.join(dir, 'demo.xcarchive.zip'), {
+                'demo.xcarchive/Products/Applications/demo.app/Info.plist' => '<plist/>',
+                "demo.xcarchive/#{binary_path}" => BINARY
+              })
+  end
+
+  def fake_ipa(dir)
+    write_zip(File.join(dir, 'demo.ipa'), { 'Payload/demo.app/demo' => BINARY })
+  end
+
+  def trufflehog_available?
+    return true if system('command -v trufflehog > /dev/null')
+    raise 'trufflehog is not on the PATH, and TRUFFLEHOG_REQUIRED is set' if ENV['TRUFFLEHOG_REQUIRED']
+
+    false
+  end
+
+  # A stored (uncompressed) zip, so the specs don't need `zip`, which the Ruby Docker image lacks.
+  def write_zip(destination, entries)
+    File.open(destination, 'wb') do |io|
+      central = entries.map do |name, data|
+        offset = io.pos
+        crc = Zlib.crc32(data)
+        io.write([0x04034b50, 20, 0, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0].pack('VvvvvvVVVvv'), name, data)
+        [0x02014b50, 20, 20, 0, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset].pack('VvvvvvvVVVvvvvvVV') + name
+      end.join
+      directory_offset = io.pos
+      io.write(central)
+      io.write([0x06054b50, 0, 0, entries.size, entries.size, central.bytesize, directory_offset, 0].pack('VvvvvVVv'))
+    end
+    destination
+  end
+end
