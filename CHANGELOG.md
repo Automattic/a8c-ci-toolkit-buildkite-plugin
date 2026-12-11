@@ -38,8 +38,7 @@ _None._
 
 ### New Features
 
-- Add `scan_shipped_secrets` to check a shipped `.xcarchive.zip`, `.ipa` or `.app` against the app's reviewed credential baseline. Findings are reported by digest. Scanning binary plists requires Python 3 with its standard `plistlib` module. [#276]
-- Add `install_trufflehog_binary`, which installs a version-pinned TruffleHog after verifying its SHA-256. [#276]
+_None._
 
 ### Bug Fixes
 
@@ -48,6 +47,13 @@ _None._
 ### Internal Changes
 
 _None._
+
+## 8.2.0
+
+### New Features
+
+- Add `scan_shipped_secrets` to check a shipped `.xcarchive.zip`, `.ipa` or `.app` against the app's reviewed credential baseline. Findings are reported by digest. Scanning binary plists requires Python 3 with its standard `plistlib` module. [#276]
+- Add `install_trufflehog_binary`, which installs a version-pinned TruffleHog after verifying its SHA-256. [#276]
 
 ## 8.1.0
 
