@@ -29,6 +29,7 @@ context 'scan_shipped_secrets building blocks' do
   it 'recognises Mach-O files by their magic' do
     expect(ShippedSecrets.binary_format(write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}rest"))).to eq(:mach_o)
     expect(ShippedSecrets.binary_format(write(dir, 'Info.plist', '<?xml version="1.0"?>'))).to be_nil
+    expect(ShippedSecrets.binary_format(write(dir, 'empty', ''))).to be_nil
   end
 
   it 'keeps printable runs of four or more characters in a strings dump' do
@@ -38,6 +39,14 @@ context 'scan_shipped_secrets building blocks' do
     ShippedSecrets.dump_strings(binary, dump)
 
     expect(File.readlines(dump, chomp: true)).to eq(['zendesk', ShippedSecretsFixtures::FAKE_TOKEN])
+  end
+
+  it 'keeps an ASCII string intact next to UTF-16 text' do
+    binary = write(dir, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}a\0b\0c\0Plaintext")
+    dump = File.join(dir, 'strings')
+    ShippedSecrets.dump_strings(binary, dump)
+
+    expect(File.readlines(dump, chomp: true)).to include('Plaintext')
   end
 
   it 'refuses a baseline entry without a reason' do
@@ -269,6 +278,7 @@ context 'scan_shipped_secrets with TruffleHog' do
   it 'scans every input' do
     clean = File.join(dir, 'clean.app')
     write(clean, 'Info.plist', '<plist/>')
+    write(clean, 'empty-resource', '')
 
     output, status = scan(clean, fake_app(dir, 'clip.app'), baseline: empty_baseline(dir))
 
