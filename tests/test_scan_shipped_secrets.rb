@@ -74,6 +74,17 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
   let(:dir) { Dir.mktmpdir }
   after { FileUtils.remove_entry(dir) }
 
+  it 'reports a setup error when the caller cannot start Ruby' do
+    ruby = write(dir, 'ruby', "#!/bin/sh\necho 'requested Ruby is not installed' >&2\nexit 1\n")
+    File.chmod(0o755, ruby)
+
+    output, status = Open3.capture2e({ 'PATH' => "#{dir}:#{ENV.fetch('PATH')}" }, ShippedSecretsFixtures::BIN,
+                                     '--trufflehog', 'trufflehog', '--baseline', empty_baseline(dir), fake_app(dir, 'demo.app'))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('requested Ruby is not installed')
+  end
+
   it 'fails when TruffleHog logs a file it could not read' do
     trufflehog = stub_trufflehog(dir, %q(echo '{"level":"error","msg":"error reading chunk","error":"brotli: CL_SPACE"}' >&2))
 
