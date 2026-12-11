@@ -85,6 +85,19 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     expect(output).to include('requested Ruby is not installed')
   end
 
+  it 'runs the scanner with the Ruby selected by the calling directory' do
+    ruby = write(dir, 'ruby', "#!/bin/sh\ncat .selected-ruby\n")
+    recorder = write(dir, 'selected ruby', "#!/bin/sh\nprintf '%s\\n' \"$@\"\n")
+    File.chmod(0o755, ruby, recorder)
+    write(dir, '.selected-ruby', recorder)
+
+    output, status = Open3.capture2e({ 'PATH' => "#{dir}:#{ENV.fetch('PATH')}" }, ShippedSecretsFixtures::BIN,
+                                     '--trufflehog', 'trufflehog', 'demo.app', chdir: dir)
+
+    expect(status.exitstatus).to eq(0), output
+    expect(output.lines.map(&:chomp)).to include(end_with('/lib/scan_shipped_secrets.rb'), 'demo.app')
+  end
+
   it 'fails when TruffleHog logs a file it could not read' do
     trufflehog = stub_trufflehog(dir, %q(echo '{"level":"error","msg":"error reading chunk","error":"private test data"}' >&2))
 
@@ -128,6 +141,32 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     output, status = scan(write(dir, 'broken.xcarchive.zip', 'not a zip'), baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(2), output
+  end
+
+  it 'fails on an archive with two shipped roots' do
+    archive = write_zip(File.join(dir, 'ambiguous.zip'), { 'A.xcarchive/Products/one' => 'a', 'Payload/two' => 'b' })
+    output, status = scan(archive, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('found 2')
+  end
+
+  it 'fails when a bundle contains no files' do
+    app = File.join(dir, 'demo.app')
+    Dir.mkdir(app)
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('No files to scan')
+  end
+
+  ['[private-test-data', 'private-test-data', '- private-test-data'].each do |yaml|
+    it "keeps invalid YAML and entry types out of the log for #{yaml.inspect}" do
+      output, status = scan(fake_app(dir, 'demo.app'), baseline: write(dir, 'baseline.yml', yaml))
+
+      expect(status.exitstatus).to eq(2), output
+      expect(output).not_to include('private-test-data')
+    end
   end
 
   it 'fails without a baseline' do
@@ -206,11 +245,27 @@ context 'scan_shipped_secrets with TruffleHog' do
 
   it 'scans every input' do
     clean = File.join(dir, 'clean.app')
-    FileUtils.mkdir_p(clean)
+    write(clean, 'Info.plist', '<plist/>')
 
     output, status = scan(clean, fake_app(dir, 'clip.app'), baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(1), output
     expect(output).to include('clip.app/clip')
+  end
+
+  it 'finds Mach-O strings in a bundle whose name includes brackets' do
+    output, status = scan(fake_app(dir, 'Demo [QA].app'), baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include('Demo [QA].app/Demo [QA]')
+  end
+
+  it 'finds a credential in a resource file' do
+    app = File.join(dir, 'demo.app')
+    write(app, 'config.json', JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN))
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/config.json")
   end
 end

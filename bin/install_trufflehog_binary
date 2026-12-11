@@ -178,7 +178,9 @@ main() {
 	install -d "$install_dir"
 	install -m 755 "$TMP_DIR/trufflehog" "$install_path"
 
-	"$install_path" --version
+	if [[ "$platform" == "$(resolve_platform "$(uname -s)" "$(uname -m)")" ]]; then
+		"$install_path" --version
+	fi
 	if [[ ":$PATH:" != *":$install_dir:"* ]]; then
 		echo "Note: $install_dir is not on your PATH. Add it with:"
 		echo "  export PATH=\"$install_dir:\$PATH\""

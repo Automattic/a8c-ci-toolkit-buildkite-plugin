@@ -44,7 +44,7 @@ module ShippedSecretsFixtures
 
   def fake_archive(dir, binary_path: 'Products/Applications/demo.app/demo')
     write_zip(File.join(dir, 'demo.xcarchive.zip'), {
-                'demo.xcarchive/Products/' => '',
+                'demo.xcarchive/Products/Applications/demo.app/Info.plist' => '<plist/>',
                 "demo.xcarchive/#{binary_path}" => BINARY
               })
   end
