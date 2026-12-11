@@ -32,13 +32,23 @@ context 'scan_shipped_secrets building blocks' do
     expect(ShippedSecrets.binary_format(write(dir, 'empty', ''))).to be_nil
   end
 
-  it 'keeps printable runs of four or more characters in a strings dump' do
-    binary = write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}abc\0zendesk\0\x01\x02#{ShippedSecretsFixtures::FAKE_TOKEN}\0")
+  it 'keeps standalone three-character detector keywords in a strings dump' do
+    binary = write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}ab\0box\0mux\0zendesk\0\x01\x02#{ShippedSecretsFixtures::FAKE_TOKEN}\0")
     dump = File.join(dir, 'dump.txt')
 
     ShippedSecrets.dump_strings(binary, dump)
 
-    expect(File.readlines(dump, chomp: true)).to eq(['zendesk', ShippedSecretsFixtures::FAKE_TOKEN])
+    expect(File.readlines(dump, chomp: true)).to eq(['box', 'mux', 'zendesk', ShippedSecretsFixtures::FAKE_TOKEN])
+  end
+
+  %w[UTF-16LE UTF-16BE].each do |encoding|
+    it "keeps a #{encoding} word intact after non-Latin characters with printable bytes" do
+      binary = write(dir, 'app', ShippedSecretsFixtures::MACH_O_HEADER + '你好ReleaseChannel'.encode(encoding).b)
+      dump = File.join(dir, 'strings')
+      ShippedSecrets.dump_strings(binary, dump)
+
+      expect(File.readlines(dump, chomp: true)).to include('ReleaseChannel')
+    end
   end
 
   it 'keeps an ASCII string intact next to UTF-16 text' do
@@ -158,6 +168,20 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
 
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('found 2')
+  end
+
+  it 'requires a shipped root to resolve to a directory strictly inside the extracted archive' do
+    extracted = File.join(dir, 'archive')
+    Dir.mkdir(extracted)
+    sibling = File.join(dir, 'archive-sibling')
+    Dir.mkdir(sibling)
+    payload = File.join(extracted, 'Payload')
+    file = write(extracted, 'resource', 'fixture')
+    [sibling, extracted, file].each do |target|
+      File.symlink(target, payload)
+      expect { ShippedSecrets.archive_root(extracted, 'test.ipa') }.to raise_error(ArgumentError, /shipped directory inside/)
+      File.unlink(payload)
+    end
   end
 
   it 'fails when a bundle contains no files' do
@@ -313,6 +337,16 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).to include("ZendeskShapedToken  #{token_digest}  Release.app/config.json")
   end
 
+  it 'uses the canonical shipped root for resources under a linked Products directory' do
+    bundle = File.join(dir, 'Demo.xcarchive')
+    write(bundle, 'Build/demo.app/config.json', JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN))
+    File.symlink('Build', File.join(bundle, 'Products'))
+    root = ShippedSecrets.archive_root(dir, 'demo.xcarchive.zip')
+
+    findings = Dir.mktmpdir { |work| ShippedSecrets.scan_tree(root, work, trufflehog: 'trufflehog') }
+    expect(findings.map(&:to_s)).to eq(["ZendeskShapedToken  #{token_digest}  demo.app/config.json"])
+  end
+
   it 'requires baseline approval for an annotated resource detected by a built-in detector' do
     key = "AIzaSy#{Digest::SHA256.hexdigest('synthetic Firebase fixture')[0, 33]}"
     digest = ShippedSecrets.digest(key)
@@ -343,6 +377,15 @@ context 'scan_shipped_secrets with TruffleHog' do
     end
   end
 
+  it 'finds an exact-length UTF-16LE credential after a NUL-terminated ASCII string' do
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}zendesk\0foo\0#{ShippedSecretsFixtures::FAKE_TOKEN.encode('UTF-16LE').b}")
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/demo")
+  end
+
   it 'scans decoded binary plist strings and reports the original path' do
     app = File.join(dir, 'demo.app')
     values = { 'nested' => [{ 'zendesk' => ShippedSecretsFixtures::FAKE_TOKEN, 'next' => 'more' }] }
@@ -357,5 +400,49 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/Settings.plist")
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
+  end
+
+  it 'keeps the plist key as context for a NUL-terminated credential in opaque data' do
+    app = File.join(dir, 'demo.app')
+    script = <<~PYTHON
+      import plistlib, sys
+      value = bytes([255]) + sys.stdin.buffer.read() + bytes([0])
+      values = {"first": value, "padding": "x" * 32768, "zendesk": value}
+      sys.stdout.buffer.write(plistlib.dumps(values, fmt=plistlib.FMT_BINARY, sort_keys=False))
+    PYTHON
+    data, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: ShippedSecretsFixtures::FAKE_TOKEN, binmode: true)
+    expect(status).to be_success
+    write(app, 'Settings.plist', data)
+    output, status = scan(app, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/Settings.plist")
+  end
+
+  %w[string data nested].each do |kind|
+    it "counts one approved Stripe finding in plist #{kind} values with adjacent objects" do
+      key = "sk_live_#{Digest::SHA256.hexdigest('synthetic Stripe fixture')[0, 24]}"
+      script = <<~PYTHON
+        import plistlib, sys
+        values = [sys.stdin.read(), "more"]
+        if sys.argv[1] == "data":
+            values = [bytes([255]) + values[0].encode(), b"more"]
+        encoded = plistlib.dumps(values, fmt=plistlib.FMT_BINARY)
+        if sys.argv[1] == "nested":
+            encoded = plistlib.dumps({"embedded": encoded}, fmt=plistlib.FMT_BINARY)
+        sys.stdout.buffer.write(encoded)
+      PYTHON
+      data, status = Open3.capture2('python3', '-I', '-c', script, kind, stdin_data: key, binmode: true)
+      expect(status).to be_success
+      expect(data).to include(key + (kind == 'data' ? 'Dmore' : 'Tmore'))
+      app = File.join(dir, 'demo.app')
+      write(app, 'Settings.plist', data)
+      digest = ShippedSecrets.digest(key)
+      baseline = write(dir, 'baseline.yml', [{ 'detector' => 'Stripe', 'digest' => digest, 'reason' => 'Fixture.' }].to_yaml)
+
+      output, status = scan(app, baseline: baseline)
+      expect(status.exitstatus).to eq(0), output
+      expect(output).to include('1 approved finding(s), 0 not in the baseline.', "Stripe  #{digest}  demo.app/Settings.plist")
+      expect(output).not_to include(key)
+    end
   end
 end
