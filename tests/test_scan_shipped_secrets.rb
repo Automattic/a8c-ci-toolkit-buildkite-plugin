@@ -118,13 +118,25 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
   end
 
   it 'fails when TruffleHog logs a file it could not read' do
-    trufflehog = stub_trufflehog(dir, %q(echo '{"level":"error","msg":"error reading chunk","error":"private test data"}' >&2))
+    trufflehog = stub_trufflehog(dir, %q(echo '{"level":"error","msg":"error reading chunk","path":"private test data","error":"private test data"}' >&2))
 
     output, status = scan(fake_archive(dir), baseline: empty_baseline(dir), trufflehog: trufflehog)
 
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('TruffleHog could not scan everything')
     expect(output).not_to include('private test data')
+  end
+
+  it 'maps scanner errors on a generated strings file back to the shipped binary' do
+    trufflehog = stub_trufflehog(dir, <<~SH)
+      echo '{"level":"error","msg":"private details"}' >&2
+      ruby -rjson -e 'puts({ level: "error", path: ARGV.fetch(0) }.to_json)' "$3"/*.txt >&2
+    SH
+    output, status = scan(fake_app(dir, 'demo.app'), baseline: empty_baseline(dir), trufflehog: trufflehog)
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('could not scan everything in "demo"')
+    expect(output).not_to include('private details')
   end
 
   it 'identifies an invalid baseline entry without logging its contents' do
@@ -251,6 +263,70 @@ context 'scan_shipped_secrets with TruffleHog' do
   before { skip 'trufflehog is not installed' unless trufflehog_available? }
 
   let(:token_digest) { ShippedSecrets.digest(ShippedSecretsFixtures::FAKE_TOKEN) }
+
+  it 'opens only the named archive when a sibling matches its bracket pattern' do
+    archive = write_zip(File.join(dir, 'Build[QA].ipa'), { 'Payload/demo.app/Info.txt' => 'clean' })
+    write_zip(File.join(dir, 'BuildQ.ipa'), { 'Payload/other.app/demo' => ShippedSecretsFixtures::BINARY })
+    output, status = scan(archive, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(0), output
+    expect(output).to include('0 approved finding(s), 0 not in the baseline.')
+  end
+
+  it 'scans and cleans up an extracted read-only resource directory' do
+    archive = File.join(dir, 'readonly.ipa')
+    script = <<~PYTHON
+      import stat, sys, zipfile
+      with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+          folder = zipfile.ZipInfo('Payload/Demo.app/ReadOnly/')
+          folder.external_attr = ((stat.S_IFDIR | 0o555) << 16) | 0x10
+          archive.writestr(folder, b'')
+          archive.writestr(folder.filename + 'config.json', sys.stdin.buffer.read())
+    PYTHON
+    _, generated = Open3.capture2('python3', '-I', '-c', script, archive, stdin_data: JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN))
+    expect(generated).to be_success
+    output, status = scan(archive, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  Demo.app/ReadOnly/config.json")
+  end
+
+  it 'reports UTF-8 app and archive paths under a C locale' do
+    app = File.join(dir, 'Café.app')
+    data = JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN)
+    write(app, 'Réglages.json', data)
+    archive = write_zip(File.join(dir, 'Été.ipa'), { 'Payload/Café.app/Réglages.json' => data })
+    [app, archive].each do |input|
+      output, status = Open3.capture2e({ 'LC_ALL' => 'C' }, ShippedSecretsFixtures::BIN, '--trufflehog', 'trufflehog', '--baseline', empty_baseline(dir), input)
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("ZendeskShapedToken  #{token_digest}  Café.app/Réglages.json")
+    end
+  end
+
+  it 'fails closed and names a password-protected resource that the pinned engine skips' do
+    app = File.join(dir, 'demo.app')
+    # A ZIP containing only sample.txt ("ordinary synthetic fixture"), created with zip -X -P public-test-fixture.
+    write(app, 'Resources/Manual.zip', File.binread(File.join(__dir__, 'scan_shipped_secrets/fixtures/password-protected.zip')))
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('could not scan everything in "Resources/Manual.zip"')
+  end
+
+  %w[UTF-8 UTF-16LE UTF-16BE].each do |encoding|
+    it "preserves multiline #{encoding} service-account JSON in a Mach-O" do
+      app = File.join(dir, 'demo.app')
+      fixture = { type: 'service_account', client_email: 'scanner-fixture@example.invalid',
+                  auth_provider_x509_cert_url: 'https://example.invalid/cert', private_key: 'synthetic fixture only' }
+      json = JSON.pretty_generate(fixture, indent: "\t").gsub("\n", "\r\n")
+      write(app, 'demo', ShippedSecretsFixtures::MACH_O_HEADER + json.encode(encoding).b)
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to match(%r{UNAPPROVED  GCP  [a-f0-9]{16}  demo\.app/demo$})
+      expect(output).not_to include('synthetic fixture only', 'scanner-fixture@example.invalid')
+    end
+  end
 
   it 'fails on a token in a shipped binary, without printing it' do
     output, status = scan(fake_archive(dir), baseline: empty_baseline(dir))

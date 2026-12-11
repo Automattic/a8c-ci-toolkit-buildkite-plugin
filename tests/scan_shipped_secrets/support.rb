@@ -73,8 +73,9 @@ module ShippedSecretsFixtures
       central = entries.map do |name, data|
         offset = io.pos
         crc = Zlib.crc32(data)
-        io.write([0x04034b50, 20, 0, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0].pack('VvvvvvVVVvv'), name, data)
-        [0x02014b50, 20, 20, 0, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset].pack('VvvvvvvVVVvvvvvVV') + name
+        flags = name.ascii_only? ? 0 : 0x800 # UTF-8 filename
+        io.write([0x04034b50, 20, flags, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0].pack('VvvvvvVVVvv'), name, data)
+        [0x02014b50, 20, 20, flags, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset].pack('VvvvvvvVVVvvvvvVV') + name
       end.join
       directory_offset = io.pos
       io.write(central)

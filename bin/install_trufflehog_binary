@@ -187,7 +187,7 @@ main() {
 	fi
 }
 
-# Run unless sourced, so tests can read the pinned version.
+# Run installation only when invoked as a command.
 if [[ "${BASH_SOURCE[0]}" == "${0}" ]]; then
 	main "$@"
 fi

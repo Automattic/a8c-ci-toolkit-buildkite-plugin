@@ -67,6 +67,26 @@ Three things make that work:
 
 Only the commands whose dependencies the image provides will work, of course — `checkout_release_branch` needs `bash` and `git` inside the container, for instance.
 
+## Reviewing shipped credential findings
+
+`scan_shipped_secrets` reports the detector, a 16-character SHA-256 prefix, and the path in the shipped app. An exit of 2 means the scan was incomplete. A baseline entry cannot clear it. For example, a password-protected resource must be made scannable, replaced, or removed from the shipped app.
+
+To investigate a finding, start with the reported path in your own build and trace the resource or build setting back to its source. For a single-part string in a plist, hash a candidate field locally. This example reads the file directly and prints only the digest. Substitute your file path and field name, then compare the result with the finding.
+
+```sh
+python3 - path/to/GoogleService-Info.plist API_KEY <<'PYTHON'
+import hashlib, plistlib, sys
+
+with open(sys.argv[1], "rb") as source:
+    value = plistlib.load(source)[sys.argv[2]]
+print(hashlib.sha256(value.encode("utf-8")).hexdigest()[:16])
+PYTHON
+```
+
+For multi-part detectors the digest uses TruffleHog’s combined `RawV2` value when available. Hashing a client ID alone will give a different result. If the origin is uncertain, replace the candidate in a local build with a synthetic value and rescan the artifact to confirm which finding changes. Keep raw values out of CI logs, PRs, and baselines.
+
+The Zendesk-shaped detector is a heuristic. A finding can be a symbol or a build identifier. Approve an exact detector and digest only after identifying the value and recording why it is safe to ship. When upgrading the toolkit or TruffleHog, rescan representative release artifacts against the existing baseline and review changes before updating approvals.
+
 ## Checking changed files
 
 [`pr_changed_files`](bin/pr_changed_files) checks a Buildkite PR against its merge base.

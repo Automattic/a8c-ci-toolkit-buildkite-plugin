@@ -2,10 +2,12 @@
 
 require 'digest'
 require 'fileutils'
+require 'find'
 require 'json'
 require 'open3'
 require 'tmpdir'
 require_relative 'binary_inputs'
+require_relative 'trufflehog'
 
 # Finds credentials in what an .xcarchive, an .ipa or a built .app ships, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
@@ -34,8 +36,16 @@ module ShippedSecrets
   def scan_archive(archive_zip, trufflehog:)
     Dir.mktmpdir('shipped-secrets') do |work|
       extracted = File.join(work, 'archive')
-      _, stderr, status = Open3.capture3('unzip', '-q', archive_zip, '-d', extracted)
-      raise "unzip failed: #{stderr}" unless status.success?
+      # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
+      File.symlink(File.absolute_path(archive_zip), File.join(work, 'input.zip'))
+      Dir.mkdir(extracted)
+      _, _, status = Open3.capture3('unzip', '-q', 'input.zip', '-d', 'archive', chdir: work)
+      # Restored directory modes must permit traversal and cleanup of this private copy, even on failure.
+      Find.find(extracted) do |path|
+        stat = File.lstat(path)
+        File.chmod(0o700, path) if stat.directory? && (stat.mode & 0o700) != 0o700
+      end
+      raise "unzip failed for #{archive_zip.inspect} (exit #{status.exitstatus})" unless status.success?
 
       scan_tree(archive_root(extracted, archive_zip), work, trufflehog: trufflehog)
     end
@@ -71,7 +81,7 @@ module ShippedSecrets
     exclude = File.join(work, 'exclude-binaries.txt')
     File.write(exclude, sources.values.uniq.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
-    results = run_trufflehog(trufflehog, [root, dumps_dir], exclude: exclude)
+    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
     results.map do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
       origin = sources.fetch(file, file)
@@ -91,36 +101,5 @@ module ShippedSecrets
 
   def detector_name(result)
     result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
-  end
-
-  def run_trufflehog(trufflehog, paths, exclude:)
-    command = [
-      trufflehog, 'filesystem', *paths,
-      '--config', DETECTORS,
-      '--exclude-paths', exclude,
-      '--no-verification', '--no-ignore-tag', '--no-update', '--json', '--fail-on-scan-errors'
-    ]
-    stdout, stderr, status = Open3.capture3(*command)
-    # A file TruffleHog can't read is logged and skipped, even with --fail-on-scan-errors.
-    raise "TruffleHog could not scan everything (exit #{status.exitstatus})" if !status.success? || scan_error_logged?(stderr)
-
-    stdout.each_line.map do |line|
-      parsed = JSON.parse(line)
-      raise JSON::ParserError unless parsed.is_a?(Hash) && parsed['Raw'].is_a?(String)
-
-      parsed
-    rescue JSON::ParserError
-      raise 'TruffleHog printed a line that is not a JSON result; its output format may have changed'
-    end
-  end
-
-  # TruffleHog diagnostics can contain input data, including in the message and error fields.
-  def scan_error_logged?(stderr)
-    stderr.each_line.any? do |line|
-      entry = JSON.parse(line)
-      entry.is_a?(Hash) && entry['level'] == 'error'
-    rescue JSON::ParserError
-      false
-    end
   end
 end

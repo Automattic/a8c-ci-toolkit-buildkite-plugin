@@ -9,7 +9,7 @@ module ShippedSecrets
   # ASCII credential text can also appear as alternating printable and NUL bytes in UTF-16.
   # Keep both forms in file order so detector keywords stay near their values.
   # Three-character runs include built-in detector keywords such as "box" and "mux".
-  PRINTABLE_RUN = /[\x20-\x7e]{3,}|[\x20-\x7e](?:\x00[\x20-\x7e]){2,}/n
+  PRINTABLE_RUN = /[\t\r\n\x20-\x7e]{3,}|[\t\r\n\x20-\x7e](?:\x00[\t\r\n\x20-\x7e]){2,}/n
 
   module_function
 
