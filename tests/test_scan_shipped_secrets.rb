@@ -27,17 +27,17 @@ context 'scan_shipped_secrets building blocks' do
   end
 
   it 'recognises Mach-O files by their magic' do
-    expect(ShippedSecrets.mach_o?(write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}rest"))).to be true
-    expect(ShippedSecrets.mach_o?(write(dir, 'Info.plist', '<?xml version="1.0"?>'))).to be false
+    expect(ShippedSecrets.binary_format(write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}rest"))).to eq(:mach_o)
+    expect(ShippedSecrets.binary_format(write(dir, 'Info.plist', '<?xml version="1.0"?>'))).to be_nil
   end
 
-  it 'keeps printable runs of eight or more characters in a strings dump' do
-    binary = write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}short\0https://example.zendesk.com\0\x01\x02#{ShippedSecretsFixtures::FAKE_TOKEN}\0")
+  it 'keeps printable runs of four or more characters in a strings dump' do
+    binary = write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}abc\0zendesk\0\x01\x02#{ShippedSecretsFixtures::FAKE_TOKEN}\0")
     dump = File.join(dir, 'dump.txt')
 
     ShippedSecrets.dump_strings(binary, dump)
 
-    expect(File.readlines(dump, chomp: true)).to eq(['https://example.zendesk.com', ShippedSecretsFixtures::FAKE_TOKEN])
+    expect(File.readlines(dump, chomp: true)).to eq(['zendesk', ShippedSecretsFixtures::FAKE_TOKEN])
   end
 
   it 'refuses a baseline entry without a reason' do
@@ -175,6 +175,29 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('--baseline')
   end
+
+  it 'handles help and input errors before installing TruffleHog' do
+    inputs = File.join(dir, 'build')
+    write(inputs, 'README.txt', 'ordinary directory')
+    baseline = empty_baseline(dir)
+    { ['--help'] => [0, 'Usage:'], ['--unknown'] => [2, 'invalid option'],
+      ['--baseline', baseline, inputs] => [2, 'Expected a .app directory'] }.each do |args, (code, message)|
+      output, status = Open3.capture2e(ShippedSecretsFixtures::BIN, *args)
+      expect(status.exitstatus).to eq(code), output
+      expect(output).to include(message)
+      expect(output).not_to include('Installing TruffleHog')
+    end
+  end
+
+  it 'fails closed without logging data from an unreadable binary plist' do
+    app = File.join(dir, 'demo.app')
+    write(app, 'Bad.plist', 'bplist00private-test-data')
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Bad.plist')
+    expect(output).not_to include('private-test-data')
+  end
 end
 
 context 'scan_shipped_secrets with TruffleHog' do
@@ -267,5 +290,62 @@ context 'scan_shipped_secrets with TruffleHog' do
 
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/config.json")
+  end
+
+  it 'scans ordinary resources through a top-level app symlink' do
+    app = File.join(dir, 'original.app')
+    write(app, 'config.json', JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN))
+    link = File.join(dir, 'Release.app')
+    File.symlink(app, link)
+
+    output, status = scan(link, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  Release.app/config.json")
+  end
+
+  it 'requires baseline approval for an annotated resource detected by a built-in detector' do
+    key = "AIzaSy#{Digest::SHA256.hexdigest('synthetic Firebase fixture')[0, 33]}"
+    digest = ShippedSecrets.digest(key)
+    app = File.join(dir, 'demo.app')
+    write(app, 'config.js', "const firebaseApiKey = '#{key}'; // trufflehog:ignore\n")
+    baseline = empty_baseline(dir)
+
+    output, status = scan(app, baseline: baseline)
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  GoogleGeminiAPIKey  #{digest}  demo.app/config.js")
+    expect(output).not_to include(key)
+
+    File.write(baseline, [{ 'detector' => 'GoogleGeminiAPIKey', 'digest' => digest, 'reason' => 'Fixture.' }].to_yaml)
+    output, status = scan(app, baseline: baseline)
+    expect(status.exitstatus).to eq(0), output
+    expect(output).to include('1 approved finding(s), 0 not in the baseline.')
+  end
+
+  %w[UTF-16LE UTF-16BE].each do |encoding|
+    it "finds a credential in a #{encoding} Mach-O string" do
+      app = File.join(dir, 'demo.app')
+      value = "zendesk\0\u2603 #{ShippedSecretsFixtures::FAKE_TOKEN} \u2603".encode(encoding).b
+      write(app, 'demo', ShippedSecretsFixtures::MACH_O_HEADER + value)
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/demo")
+    end
+  end
+
+  it 'scans decoded binary plist strings and reports the original path' do
+    app = File.join(dir, 'demo.app')
+    values = { 'nested' => [{ 'zendesk' => ShippedSecretsFixtures::FAKE_TOKEN, 'next' => 'more' }] }
+    script = 'import json, plistlib, sys; sys.stdout.buffer.write(plistlib.dumps(json.load(sys.stdin), fmt=plistlib.FMT_BINARY, sort_keys=False))'
+    data, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: JSON.generate(values), binmode: true)
+    expect(status).to be_success
+    # The next object's printable type marker touches the credential in the raw bytes.
+    expect(data).to include("#{ShippedSecretsFixtures::FAKE_TOKEN}Tmore")
+    write(app, 'Settings.plist', data)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/Settings.plist")
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
   end
 end

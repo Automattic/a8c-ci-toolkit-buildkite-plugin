@@ -11,7 +11,7 @@ set -euo pipefail
 #   Bumping the version: update `TRUFFLEHOG_VERSION` and every `TRUFFLEHOG_CHECKSUM_*`
 #   constant together, copying them from the release's `trufflehog_<version>_checksums.txt`
 #   at https://github.com/trufflesecurity/trufflehog/releases. Then check whether
-#   `lib/shipped_secrets/scanner.rb` still needs its Mach-O strings pre-pass.
+#   `lib/shipped_secrets/binary_inputs.rb` still needs its Mach-O strings pre-pass.
 #
 # Usage:
 #   install_trufflehog_binary [--os <os>] [--arch <arch>] [--install-dir <path>]
@@ -175,7 +175,7 @@ main() {
 
 	local install_path="$install_dir/trufflehog"
 	echo "Installing to $install_path..."
-	install -d "$install_dir"
+	mkdir -p "$install_dir"
 	install -m 755 "$TMP_DIR/trufflehog" "$install_path"
 
 	if [[ "$platform" == "$(resolve_platform "$(uname -s)" "$(uname -m)")" ]]; then

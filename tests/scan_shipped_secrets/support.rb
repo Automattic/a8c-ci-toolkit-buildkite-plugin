@@ -12,8 +12,8 @@ module ShippedSecretsFixtures
   BIN = File.expand_path('../../bin/scan_shipped_secrets', __dir__)
   MACH_O_HEADER = "\xCF\xFA\xED\xFE\x0C\x00\x00\x01".b
   # Shaped like a Zendesk API token; not a real one.
-  FAKE_TOKEN = 'FakeZendeskTokenForSecretScanTests0000AB'
-  BINARY = "#{MACH_O_HEADER}#{"\0" * 64}https://example.zendesk.com/api/v2\0#{FAKE_TOKEN}\0".b
+  FAKE_TOKEN = Digest::SHA256.hexdigest('synthetic scanner fixture')[0, 40]
+  BINARY = "#{MACH_O_HEADER}#{"\0" * 64}zendesk\0#{FAKE_TOKEN}\0".b
 
   def scan(*inputs, baseline:, trufflehog: 'trufflehog', chdir: Dir.pwd)
     Open3.capture2e({ 'RBENV_VERSION' => nil }, BIN, '--trufflehog', trufflehog, '--baseline', baseline, *inputs, chdir: chdir)

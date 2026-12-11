@@ -7,13 +7,14 @@ set -euo pipefail
 # resolves Ruby as it would in a calling repo, not from this plugin's `.ruby-version`.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
-TOKEN="FakeZendeskTokenForSecretScanTests0000AB"
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
+printf '%s' 'synthetic scanner fixture' > "$work/seed"
+TOKEN="$("$REPO_ROOT/bin/hash_file" "$work/seed" | cut -c 1-40)"
 mkdir -p "$work/demo.app"
-printf '\317\372\355\376\014\000\000\001https://example.zendesk.com/api/v2\000%s\000' "$TOKEN" > "$work/demo.app/demo"
+printf '\317\372\355\376\014\000\000\001zendesk\000%s\000' "$TOKEN" > "$work/demo.app/demo"
 printf '%s' "$TOKEN" > "$work/token"
 digest="$("$REPO_ROOT/bin/hash_file" "$work/token" | cut -c 1-16)"
 expected="UNAPPROVED  ZendeskShapedToken  $digest  demo.app/demo"

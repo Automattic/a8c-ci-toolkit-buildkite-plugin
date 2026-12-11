@@ -38,7 +38,7 @@ _None._
 
 ### New Features
 
-- Add `scan_shipped_secrets`, which fails when an `.xcarchive.zip`, `.ipa` or `.app` ships a credential missing from the app's reviewed baseline, reporting findings by digest rather than value. [#276]
+- Add `scan_shipped_secrets` to check a shipped `.xcarchive.zip`, `.ipa` or `.app` against the app's reviewed credential baseline. Findings are reported by digest. Scanning binary plists requires Python 3 with its standard `plistlib` module. [#276]
 - Add `install_trufflehog_binary`, which installs a version-pinned TruffleHog after verifying its SHA-256. [#276]
 
 ### Bug Fixes

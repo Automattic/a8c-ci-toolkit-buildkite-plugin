@@ -11,7 +11,19 @@ require 'optparse'
 require_relative 'shipped_secrets/baseline'
 require_relative 'shipped_secrets/scanner'
 
-options = { trufflehog: 'trufflehog' }
+def with_trufflehog(executable)
+  return yield executable if executable
+
+  Dir.mktmpdir('trufflehog') do |dir|
+    installer = File.expand_path('../bin/install_trufflehog_binary', __dir__)
+    installed = system({ 'PATH' => "#{dir}:#{ENV.fetch('PATH')}" }, installer, '--install-dir', dir)
+    raise 'Could not install TruffleHog' unless installed
+
+    yield File.join(dir, 'trufflehog')
+  end
+end
+
+options = {}
 
 parser = OptionParser.new do |opts|
   opts.banner = 'Usage: scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app...'
@@ -25,11 +37,15 @@ begin
   raise OptionParser::MissingArgument, 'ARCHIVE.xcarchive.zip|APP.ipa|APP.app' if ARGV.empty?
 
   baseline = ShippedSecrets.load_baseline(options[:baseline])
-  findings = ARGV.flat_map do |input|
-    if File.directory?(input)
-      ShippedSecrets.scan_app(input, trufflehog: options[:trufflehog])
-    else
-      ShippedSecrets.scan_archive(input, trufflehog: options[:trufflehog])
+  ARGV.each { |input| ShippedSecrets.validate_input(input) }
+  findings = with_trufflehog(options[:trufflehog]) do |trufflehog|
+    puts '--- :lock: Scanning for shipped credentials'
+    ARGV.flat_map do |input|
+      if File.directory?(input)
+        ShippedSecrets.scan_app(input, trufflehog: trufflehog)
+      else
+        ShippedSecrets.scan_archive(input, trufflehog: trufflehog)
+      end
     end
   end
 rescue StandardError => e
