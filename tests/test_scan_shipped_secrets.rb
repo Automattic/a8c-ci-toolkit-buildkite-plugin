@@ -86,12 +86,22 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
   end
 
   it 'fails when TruffleHog logs a file it could not read' do
-    trufflehog = stub_trufflehog(dir, %q(echo '{"level":"error","msg":"error reading chunk","error":"brotli: CL_SPACE"}' >&2))
+    trufflehog = stub_trufflehog(dir, %q(echo '{"level":"error","msg":"error reading chunk","error":"private test data"}' >&2))
 
     output, status = scan(fake_archive(dir), baseline: empty_baseline(dir), trufflehog: trufflehog)
 
     expect(status.exitstatus).to eq(2), output
-    expect(output).to include('error reading chunk: brotli: CL_SPACE')
+    expect(output).to include('TruffleHog could not scan everything')
+    expect(output).not_to include('private test data')
+  end
+
+  it 'identifies an invalid baseline entry without logging its contents' do
+    baseline = write(dir, 'baseline.yml', "- detector: X\n  digest: private-test-data\n  reason: Fixture.\n")
+    output, status = scan(fake_app(dir, 'demo.app'), baseline: baseline)
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include("Baseline entry 1 in #{baseline}")
+    expect(output).not_to include('private-test-data')
   end
 
   it 'fails when TruffleHog prints a line that is not JSON' do
