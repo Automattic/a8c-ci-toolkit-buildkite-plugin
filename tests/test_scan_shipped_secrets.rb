@@ -222,6 +222,16 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     end
   end
 
+  it 'reports an incomplete scan if shared plist values exceed the expansion budget' do
+    app = File.join(dir, 'demo.app')
+    write_plist_fixture(app, 'budget')
+    output, status = scan(app, baseline: empty_baseline(dir), trufflehog: stub_trufflehog(dir, 'exit 0'))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Binary plist expansion limit exceeded', 'Shared.plist')
+    expect(output).not_to include('sample metadata')
+  end
+
   it 'fails closed without logging data from an unreadable binary plist' do
     app = File.join(dir, 'demo.app')
     write(app, 'Bad.plist', 'bplist00private-test-data')
@@ -416,6 +426,33 @@ context 'scan_shipped_secrets with TruffleHog' do
     output, status = scan(app, baseline: empty_baseline(dir))
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/Settings.plist")
+  end
+
+  it 'retains the detector key for a shared plist array and dictionary while terminating cycles' do
+    app = File.join(dir, 'demo.app')
+    write_plist_fixture(app, 'shared', value: ShippedSecretsFixtures::FAKE_TOKEN)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  demo.app/Shared.plist")
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
+  end
+
+  it 'finds an approved credential inside gzip-compressed plist data' do
+    key = "sk_live_#{Digest::SHA256.hexdigest('synthetic compressed Stripe fixture')[0, 24]}"
+    digest = ShippedSecrets.digest(key)
+    app = File.join(dir, 'demo.app')
+    write_plist_fixture(app, 'gzip', value: key)
+    dumps = File.join(dir, 'dumps')
+    Dir.mkdir(dumps)
+    sources = ShippedSecrets.prepare_dumps(app, dumps)
+    expect(File.read(sources.keys.find { |path| File.basename(path) == 'strings.txt' })).not_to include('sk_live_')
+    baseline = write(dir, 'baseline.yml', [{ 'detector' => 'Stripe', 'digest' => digest, 'reason' => 'Fixture.' }].to_yaml)
+
+    output, status = scan(app, baseline: baseline)
+    expect(status.exitstatus).to eq(0), output
+    expect(output).to include('1 approved finding(s), 0 not in the baseline.', "Stripe  #{digest}  demo.app/Shared.plist")
+    expect(output).not_to include(key)
   end
 
   %w[string data nested].each do |kind|

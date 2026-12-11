@@ -26,6 +26,13 @@ module ShippedSecretsFixtures
     path
   end
 
+  def write_plist_fixture(app, kind, value: '')
+    path = File.join(app, 'Shared.plist')
+    FileUtils.mkdir_p(app)
+    _, status = Open3.capture2('python3', '-I', File.join(__dir__, 'plist_fixture.py'), kind, path, stdin_data: value)
+    raise 'Could not create plist fixture' unless status.success?
+  end
+
   def empty_baseline(dir)
     write(dir, 'baseline.yml', '[]')
   end
