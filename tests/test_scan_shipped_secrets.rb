@@ -292,10 +292,11 @@ context 'scan_shipped_secrets with TruffleHog' do
   end
 
   it 'reports UTF-8 app and archive paths under a C locale' do
-    app = File.join(dir, 'Café.app')
+    app = File.join(dir, 'Payload/Café.app')
     data = JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN)
     write(app, 'Réglages.json', data)
-    archive = write_zip(File.join(dir, 'Été.ipa'), { 'Payload/Café.app/Réglages.json' => data })
+    archive = File.join(dir, 'Été.ipa')
+    expect(system('python3', '-I', '-m', 'zipfile', '-c', archive, 'Payload', chdir: dir)).to be(true)
     [app, archive].each do |input|
       output, status = Open3.capture2e({ 'LC_ALL' => 'C' }, ShippedSecretsFixtures::BIN, '--trufflehog', 'trufflehog', '--baseline', empty_baseline(dir), input)
       expect(status.exitstatus).to eq(1), output
