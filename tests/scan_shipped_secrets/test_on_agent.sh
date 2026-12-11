@@ -2,11 +2,16 @@
 
 set -euo pipefail
 
-# Run `tests/scan_shipped_secrets/test_on_agent.sh` on a Mac agent with Ruby and Python 3 (plistlib).
-# From a scratch directory, the wrapper uses the caller's Ruby and installs its own TruffleHog.
-# The test succeeds when the scan reports the synthetic token by digest in both a Mach-O and a binary plist.
+# Run `tests/scan_shipped_secrets/test_on_agent.sh` as a non-root Mac agent user with Ruby,
+# RubyGems, Python 3 and unzip. Check the wrapper's self-install from a scratch directory,
+# then run the scanner specs with the agent's real filesystem permissions and archive tools.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+
+if [[ "$EUID" -eq 0 ]]; then
+	echo "Run as a non-root user so the read-only archive cleanup test exercises directory permissions." >&2
+	exit 1
+fi
 
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
@@ -43,3 +48,10 @@ for source in demo.app/demo demo.app/Settings.plist; do
 done
 
 echo "OK: scan_shipped_secrets installed TruffleHog and reported both files by digest"
+
+echo "--- :rspec: Run scanner specs as the Mac agent user"
+export GEM_HOME="$work/gems"
+export PATH="$work/bin:$GEM_HOME/bin:$PATH"
+"$REPO_ROOT/bin/install_trufflehog_binary" --install-dir "$work/bin"
+gem install --no-document --version 3.13.0 rspec
+TRUFFLEHOG_REQUIRED=1 rspec "$REPO_ROOT/tests/test_scan_shipped_secrets.rb"

@@ -292,11 +292,16 @@ context 'scan_shipped_secrets with TruffleHog' do
   end
 
   it 'reports UTF-8 app and archive paths under a C locale' do
-    app = File.join(dir, 'Payload/Café.app')
-    data = JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN)
-    write(app, 'Réglages.json', data)
+    resource = 'Payload/Café.app/Réglages.json'
+    app = File.dirname(write(dir, resource, JSON.generate(zendesk: ShippedSecretsFixtures::FAKE_TOKEN)))
     archive = File.join(dir, 'Été.ipa')
-    expect(system('python3', '-I', '-m', 'zipfile', '-c', archive, 'Payload', chdir: dir)).to be(true)
+    # Store only the file. Some Python versions encode explicit directory entries differently.
+    script = <<~PYTHON
+      import sys, zipfile
+      with zipfile.ZipFile(sys.argv[1], 'w') as archive:
+          archive.write(sys.argv[2])
+    PYTHON
+    expect(system('python3', '-I', '-c', script, archive, resource, chdir: dir)).to be(true)
     [app, archive].each do |input|
       output, status = Open3.capture2e({ 'LC_ALL' => 'C' }, ShippedSecretsFixtures::BIN, '--trufflehog', 'trufflehog', '--baseline', empty_baseline(dir), input)
       expect(status.exitstatus).to eq(1), output
@@ -304,14 +309,16 @@ context 'scan_shipped_secrets with TruffleHog' do
     end
   end
 
-  it 'fails closed and names a password-protected resource that the pinned engine skips' do
+  it 'fails closed and names every password-protected resource that the pinned engine skips' do
     app = File.join(dir, 'demo.app')
     # A ZIP containing only sample.txt ("ordinary synthetic fixture"), created with zip -X -P public-test-fixture.
-    write(app, 'Resources/Manual.zip', File.binread(File.join(__dir__, 'scan_shipped_secrets/fixtures/password-protected.zip')))
+    encrypted = File.binread(File.join(__dir__, 'scan_shipped_secrets/fixtures/password-protected.zip'))
+    write(app, 'Resources/Manual.zip', encrypted)
+    write(app, 'Resources/Guide.zip', encrypted)
     output, status = scan(app, baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(2), output
-    expect(output).to include('could not scan everything in "Resources/Manual.zip"')
+    expect(output).to include('could not scan everything in "Resources/Guide.zip", "Resources/Manual.zip"')
   end
 
   %w[UTF-8 UTF-16LE UTF-16BE].each do |encoding|

@@ -27,7 +27,7 @@ module ShippedSecrets
     end
   end
 
-  # Messages and error details can quote input bytes. Display only a path matched to a shipped file.
+  # Messages and error details can quote input bytes. Display only paths matched to shipped files.
   def check_scan_status(stderr, status, root, sources)
     errors = scan_errors(stderr)
     return if errors.empty? && status.success?
@@ -36,9 +36,11 @@ module ShippedSecrets
       path = entry['path']
       sources.fetch(path, path)
     end
-    origin = (shipped_files(root) & paths).first unless paths.empty?
     message = 'TruffleHog could not scan everything'
-    message += " in #{origin.delete_prefix("#{root}/").inspect}" if origin
+    unless paths.empty?
+      names = (shipped_files(root) & paths).map { |file| file.delete_prefix("#{root}/").inspect }
+      message += " in #{names.join(', ')}" unless names.empty?
+    end
     message += " (#{status})" unless status.success?
     raise message
   end

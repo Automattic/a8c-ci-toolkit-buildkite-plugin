@@ -254,7 +254,7 @@ steps:
           - github_commit_status:
               context: "scan_shipped_secrets Tests: Linux"
 
-      - label: ":apple: Install TruffleHog and scan"
+      - label: ":apple: Self-install and scanner specs"
         command: tests/scan_shipped_secrets/test_on_agent.sh
         agents:
           queue: mac
