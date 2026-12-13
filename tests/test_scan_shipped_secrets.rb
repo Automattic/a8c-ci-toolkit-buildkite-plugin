@@ -344,6 +344,40 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
   end
 
+  it 'fails on a bare hex key in a shipped binary, without printing it' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}apiKey\0#{key}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo")
+    expect(output).not_to include(key)
+  end
+
+  it 'ignores hex that is part of a longer string' do
+    app = File.join(dir, 'demo.app')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}build-#{key}\0#{key[0, 31]}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(0), output
+  end
+
+  it 'fails on a URL with credentials before its host, without printing them' do
+    url = "https://#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com/42"
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}dsn\0#{url}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  URLWithCredentials  #{ShippedSecrets.digest(url)}  demo.app/demo")
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
   it 'passes when the token is in the baseline' do
     baseline = write(dir, 'baseline.yml', <<~YAML)
       - detector: ZendeskShapedToken

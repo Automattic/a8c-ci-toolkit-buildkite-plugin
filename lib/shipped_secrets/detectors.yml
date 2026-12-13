@@ -6,3 +6,13 @@ detectors:
       - zendesk
     regex:
       token: '\b([A-Za-z0-9]{40})\b'
+  # Many API keys are an unlabelled hex string, such as Simperium's. Compiled strings are one per line in the dumps.
+  # Custom detectors need keywords, so every hex digit is one.
+  - name: BareHexKey
+    keywords: ['0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    regex:
+      key: '(?m)^([0-9a-fA-F]{32,64})$'
+  - name: URLWithCredentials
+    keywords: ['http']
+    regex:
+      url: '(?m)^(https?://[^/\s@]+@[^/\s]+/\S*)$'

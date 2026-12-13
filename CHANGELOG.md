@@ -34,7 +34,7 @@ _None._
 
 ### Breaking Changes
 
-_None._
+- `scan_shipped_secrets` now also detects bare hex keys of 32 to 64 characters and URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings.
 
 ### New Features
 
