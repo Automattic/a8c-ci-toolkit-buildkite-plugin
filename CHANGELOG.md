@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-_None._
+- `scan_shipped_secrets` no longer reports all-hex values as `ZendeskShapedToken`. Zendesk tokens are mixed-case alphanumerics; standalone hex values are reported as `BareHexKey` instead.
 
 ### Internal Changes
 

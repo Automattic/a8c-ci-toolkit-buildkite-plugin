@@ -6,6 +6,9 @@ detectors:
       - zendesk
     regex:
       token: '\b([A-Za-z0-9]{40})\b'
+    # Zendesk tokens are mixed-case alphanumerics. All-hex matches are hashes, or BareHexKey's to report.
+    exclude_regexes_capture:
+      - '^[0-9a-fA-F]+$'
   # Many API keys are an unlabelled hex string, such as Simperium's. Compiled strings are one per line in the dumps.
   # Custom detectors need keywords, so every hex digit is one.
   - name: BareHexKey
