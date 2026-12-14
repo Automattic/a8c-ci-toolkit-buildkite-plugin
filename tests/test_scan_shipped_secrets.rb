@@ -244,6 +244,16 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     expect(output).not_to include('sample metadata')
   end
 
+  it 'names an unreadable XML plist without printing its contents' do
+    app = File.join(dir, 'demo.app')
+    write(app, 'Bad.plist', '<plist><dict><key>private-test-data</key>')
+    output, status = scan(app, baseline: empty_baseline(dir), trufflehog: stub_trufflehog(dir, 'exit 0'))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Could not decode XML plist', 'Bad.plist')
+    expect(output).not_to include('private-test-data')
+  end
+
   it 'fails closed without logging data from an unreadable binary plist' do
     app = File.join(dir, 'demo.app')
     write(app, 'Bad.plist', 'bplist00private-test-data')
@@ -368,6 +378,20 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).to include('0 approved finding(s), 1 not in the baseline.')
   end
 
+  it 'keeps the contextual Zendesk finding in a resource with no standalone hex match' do
+    key = Digest::SHA256.hexdigest('synthetic contextual hex fixture')[0, 40]
+    app = File.join(dir, 'demo.app')
+    write(app, 'config.json', JSON.generate(zendesk: key))
+    write(app, 'other.txt', key)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{ShippedSecrets.digest(key)}  demo.app/config.json",
+                              "BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/other.txt",
+                              '0 approved finding(s), 2 not in the baseline.')
+  end
+
   it 'ignores hex that is part of a longer string' do
     app = File.join(dir, 'demo.app')
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
@@ -408,7 +432,11 @@ context 'scan_shipped_secrets with TruffleHog' do
   it 'finds a standalone value in an XML plist string' do
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
     app = File.join(dir, 'demo.app')
-    write(app, 'Settings.plist', %(<plist version="1.0"><dict><key>client</key><string>#{key}</string></dict></plist>))
+    script = 'import plistlib, sys; sys.stdout.buffer.write(plistlib.dumps({"client": sys.stdin.read()}))'
+    plist, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: key)
+    expect(status).to be_success
+    write(app, 'Settings.plist', plist)
+    write(app, 'Empty.plist', '')
 
     output, status = scan(app, baseline: empty_baseline(dir))
 
@@ -416,10 +444,28 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/Settings.plist")
   end
 
+  it 'retains findings in engine-decoded resources, including a dense nested ZIP' do
+    keys = Array.new(160) { |index| Digest::SHA256.hexdigest("synthetic packaged row #{index}")[0, 32] }
+    app = File.join(dir, 'demo.app')
+    write(app, 'encoded.txt', [keys.first].pack('m0'))
+    write(app, 'packed.gz', Zlib.gzip(keys.first))
+    write_zip(File.join(app, 'nested.zip'), { 'rows.txt' => [keys.first, 'example', *keys.drop(1)].join("\n") })
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("BareHexKey  #{ShippedSecrets.digest(keys.first)}  demo.app/encoded.txt",
+                              "BareHexKey  #{ShippedSecrets.digest(keys.first)}  demo.app/packed.gz")
+    expect(output.scan(/UNAPPROVED  BareHexKey  (\h{16})  demo\.app\/nested\.zip/).flatten)
+      .to match_array(keys.map { |key| ShippedSecrets.digest(key) })
+    expect(output).not_to include(*keys)
+  end
+
   it 'ignores prefixed build identifiers across engine chunk boundaries' do
     labels = Array.new(2500) { |index| "build-#{Digest::SHA256.hexdigest("build #{index}")}" }
     app = File.join(dir, 'demo.app')
     write(app, 'labels.txt', labels.join("\n"))
+    write_zip(File.join(app, 'Labels.zip'), { 'labels.txt' => labels.join("\n") })
 
     output, status = scan(app, baseline: empty_baseline(dir))
 
@@ -433,7 +479,7 @@ context 'scan_shipped_secrets with TruffleHog' do
     write(app, 'ascii.txt', text)
     { 'UTF-16LE' => "\xff\xfe".b, 'UTF-16BE' => "\xfe\xff".b }.each do |encoding, bom|
       write(app, "#{encoding}.txt", bom + text.encode(encoding).b)
-      write(app, "#{encoding}-no-bom.txt", text.encode(encoding).b)
+      write(app, "#{encoding}-no-bom.txt", "設定\n#{text}".encode(encoding).b)
     end
 
     output, status = scan(app, baseline: empty_baseline(dir))
@@ -464,6 +510,35 @@ context 'scan_shipped_secrets with TruffleHog' do
 
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("UNAPPROVED  URLWithCredentials  #{ShippedSecrets.digest(url)}  demo.app/demo")
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
+  it 'detects URL user information with an empty path and ignores an email address in a query' do
+    app = File.join(dir, 'demo.app')
+    url = "https://#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com"
+    write(app, 'endpoints.txt', [url, 'https://example.com?contact=help@example.org/tickets',
+                                 'https://example.com/contact/@support', 'https://bad host@example.com/invalid'].join("\n"))
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("URLWithCredentials  #{ShippedSecrets.digest(url)}  demo.app/endpoints.txt",
+                              '0 approved finding(s), 1 not in the baseline.')
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
+  it 'honors an existing URI baseline for a basic-auth URL' do
+    app = File.join(dir, 'demo.app')
+    url = "https://operator:#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com/reports"
+    write(app, 'endpoint.txt', "#{url}?team=ios#daily")
+    baseline = write(dir, 'baseline.yml', [{ 'detector' => 'URI', 'digest' => ShippedSecrets.digest(url),
+                                             'reason' => 'Synthetic fixture.' }].to_yaml)
+
+    output, status = scan(app, baseline: baseline)
+
+    expect(status.exitstatus).to eq(0), output
+    expect(output).to include("URI  #{ShippedSecrets.digest(url)}  demo.app/endpoint.txt",
+                              '1 approved finding(s), 0 not in the baseline.')
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
   end
 

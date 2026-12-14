@@ -85,6 +85,8 @@ PYTHON
 
 For multi-part detectors the digest uses TruffleHog’s combined `RawV2` value when available. Hashing a client ID alone will give a different result. If the origin is uncertain, replace the candidate in a local build with a synthetic value and rescan the artifact to confirm which finding changes. Keep raw values out of CI logs, PRs, and baselines.
 
+The toolkit checks complete text lines and strings extracted from Mach-O files and property lists. A `BareHexKey` can also be a build hash or record ID. A `URLWithCredentials` digest covers the entire HTTP(S) URL, including its path. TruffleHog also inspects nested archives and encoded content. Values available only through those decoders are subject to the engine’s chunk boundaries.
+
 The Zendesk-shaped detector is a heuristic. A finding can be a symbol or a build identifier. Approve an exact detector and digest only after identifying the value and recording why it is safe to ship. When upgrading the toolkit or TruffleHog, rescan representative release artifacts against the existing baseline and review changes before updating approvals.
 
 ## Checking changed files

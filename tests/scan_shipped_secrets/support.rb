@@ -11,7 +11,7 @@ require_relative '../../lib/shipped_secrets/scanner'
 module ShippedSecretsFixtures
   BIN = File.expand_path('../../bin/scan_shipped_secrets', __dir__)
   MACH_O_HEADER = "\xCF\xFA\xED\xFE\x0C\x00\x00\x01".b
-  # Shaped like a Zendesk API token; not a real one. Letters only: the Zendesk detector skips all-hex values.
+  # Shaped like a Zendesk API token; not a real one. Letters only so the fixture exercises the contextual detector.
   FAKE_TOKEN = Digest::SHA256.hexdigest('synthetic scanner fixture')[0, 40].tr('0-9a-f', 'g-v')
   # Shaped like a bare hex API key; not a real one.
   FAKE_HEX_KEY = Digest::SHA256.hexdigest('synthetic hex key fixture')[0, 32]

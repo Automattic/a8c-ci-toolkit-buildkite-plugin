@@ -17,13 +17,16 @@ module ShippedSecrets
     header = File.binread(path, 8).to_s
     return :mach_o if MACH_O_MAGICS.include?(header.byteslice(0, 4))
 
-    :binary_plist if header == 'bplist00'
+    return :binary_plist if header == 'bplist00'
+
+    :xml_plist if xml_plist?(path)
   end
 
   def xml_plist?(path)
     return false unless File.extname(path).downcase == '.plist'
 
-    File.binread(path, 4096).match?(/\A(?:\xef\xbb\xbf)?\s*<(?:\?xml\b[^>]*>\s*)?(?:!DOCTYPE[^>]*>\s*)?plist[\s>]/n)
+    sample = File.binread(path, 4096).to_s
+    sample.match?(/\A(?:\xef\xbb\xbf)?\s*</n) && sample.match?(/<plist[\s>\/]/n)
   end
 
   # TruffleHog (seen on 3.99.7) misreads Mach-O files as brotli and drops them, so scan their strings instead.
@@ -56,7 +59,7 @@ module ShippedSecrets
     files
   end
 
-  def prepare_dumps(root, dumps_dir, &observe)
+  def prepare_dumps(root, dumps_dir, opaque: Set.new, &observe)
     sources = {}
     plists = {}
     shipped_files(root).each_with_index do |path, index|
@@ -65,14 +68,13 @@ module ShippedSecrets
         dump = File.join(dumps_dir, "#{index}.txt")
         dump_strings(path, dump) { |value| observe&.call(path, value) }
         sources[dump] = path
-      when :binary_plist
+      when :binary_plist, :xml_plist
         plists[File.join(dumps_dir, "#{index}.plist")] = path
       else
-        if xml_plist?(path)
-          plists[File.join(dumps_dir, "#{index}.plist")] = path
-        elsif observe
-          each_resource_line(path) { |line| observe.call(path, line) }
-        end
+        next unless observe
+
+        text = each_resource_line(path) { |line| observe.call(path, line) }
+        opaque << path unless text
       end
     end
     return sources if plists.empty?
@@ -80,7 +82,11 @@ module ShippedSecrets
     decode_plists(plists, root)
     plists.each do |directory, path|
       write_plist_strings(directory) { |value| observe&.call(path, value) }
-      Dir.each_child(directory) { |name| sources[File.join(directory, name)] = path }
+      Dir.each_child(directory) do |name|
+        file = File.join(directory, name)
+        sources[file] = path
+        opaque << file if File.extname(name) == '.bin'
+      end
     end
     sources
   end
@@ -90,8 +96,14 @@ module ShippedSecrets
     failed_dump, _, status = Open3.capture3('python3', '-I', helper, stdin_data: JSON.generate(plists))
     return if status.success?
 
-    reason = status.exitstatus == 3 ? 'Binary plist expansion limit exceeded' : 'Could not decode binary plist'
-    raise "#{reason}: #{plists.fetch(failed_dump.chomp, root)}"
+    path = plists.fetch(failed_dump.chomp, root)
+    xml = File.file?(path) && xml_plist?(path)
+    reason = if status.exitstatus == 3
+               xml ? 'XML plist expansion limit exceeded' : 'Binary plist expansion limit exceeded'
+             else
+               xml ? 'Could not decode XML plist' : 'Could not decode binary plist'
+             end
+    raise "#{reason}: #{path}"
   end
 
   def write_plist_strings(directory, &block)
