@@ -10,7 +10,7 @@ require_relative 'binary_inputs'
 require_relative 'package'
 require_relative 'trufflehog'
 
-# Finds credentials in what an .xcarchive, an .ipa, a built .app or a .pkg installer ships, reporting each by digest so its value never reaches the log.
+# Finds credentials in shipped app contents, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
   DETECTORS = File.join(__dir__, 'detectors.yml')
 
@@ -37,6 +37,16 @@ module ShippedSecrets
   def scan_archive(archive_zip, trufflehog:, &on_root)
     Dir.mktmpdir('shipped-secrets') do |work|
       extracted = File.join(work, 'archive')
+      if %w[.apk .aab].include?(File.extname(archive_zip).downcase)
+        on_root&.call(File.extname(archive_zip).casecmp?('.aab') ? 'Bundle modules' : 'APK contents')
+        Dir.mkdir(extracted)
+        helper = File.join(__dir__, 'prepare_android.py')
+        paths, error, status = Open3.capture3('python3', '-I', helper, archive_zip, extracted)
+        raise "Could not scan #{archive_zip.inspect}: #{error.strip}" unless status.success?
+
+        return scan_tree(extracted, work, trufflehog: trufflehog, originals: JSON.parse(paths))
+      end
+
       # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
       File.symlink(File.absolute_path(archive_zip), File.join(work, 'input.zip'))
       Dir.mkdir(extracted)
@@ -77,7 +87,7 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def scan_tree(root, work, trufflehog:)
+  def scan_tree(root, work, trufflehog:, originals: {})
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
     values = Set.new
@@ -85,13 +95,13 @@ module ShippedSecrets
     collect = lambda do |path, value|
       each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
-    sources = prepare_dumps(root, dumps_dir, opaque: opaque, &collect)
+    sources = prepare_dumps(root, dumps_dir, opaque: opaque, android: !originals.empty?, &collect)
 
     exclude = File.join(work, 'exclude-binaries.txt')
     binaries = sources.values.uniq.reject { |path| xml_plist?(path) }
     File.write(exclude, binaries.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
-    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
+    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources, originals: originals)
     packaged = {}
     results.each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
@@ -112,11 +122,11 @@ module ShippedSecrets
       end
     end
     confirm_archive_lines(packaged) { |file, line| collect.call(sources.fetch(file, file), line) }
-    consolidate_findings(values, root)
+    consolidate_findings(values, root, originals)
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity
-  def consolidate_findings(values, root)
+  def consolidate_findings(values, root, originals)
     # TruffleHog's URI digest can omit a query or part of the path. Keep its
     # existing approvals for the same HTTP credential in the same shipped file.
     uri_credentials = values.filter_map { |name, value, path| [path, http_credential(value)] if name == 'URI' }.to_set
@@ -124,7 +134,7 @@ module ShippedSecrets
       next if name == 'URLWithCredentials' && uri_credentials.include?([path, http_credential(value)])
       next if name == 'ZendeskShapedToken' && values.include?(['BareHexKey', value, path])
 
-      Finding.new(detector: name, digest: digest(value), path: path.delete_prefix("#{root}/"))
+      Finding.new(detector: name, digest: digest(value), path: shipped_path(path, root, originals))
     end
   end
 

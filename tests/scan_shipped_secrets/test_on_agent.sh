@@ -2,7 +2,7 @@
 
 set -euo pipefail
 
-# Run `tests/scan_shipped_secrets/test_on_agent.sh` as a non-root Mac agent user with Ruby,
+# Run `tests/scan_shipped_secrets/test_on_agent.sh` as a non-root Mac or Android agent user with Ruby,
 # RubyGems, Python 3 and unzip. Check the wrapper's self-install from a scratch directory,
 # then run the scanner specs with the agent's real filesystem permissions and archive tools.
 
@@ -49,7 +49,7 @@ done
 
 echo "OK: scan_shipped_secrets installed TruffleHog and reported both files by digest"
 
-echo "--- :rspec: Run scanner specs as the Mac agent user"
+echo "--- :rspec: Run scanner specs as the agent user"
 export GEM_HOME="$work/gems"
 export PATH="$work/bin:$GEM_HOME/bin:$PATH"
 "$REPO_ROOT/bin/install_trufflehog_binary" --install-dir "$work/bin"

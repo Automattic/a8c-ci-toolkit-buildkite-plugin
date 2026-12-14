@@ -7,7 +7,12 @@ require 'open3'
 module ShippedSecrets
   module_function
 
-  def run_trufflehog(trufflehog, root, dumps_dir, exclude:, sources:)
+  def shipped_path(file, root, originals)
+    relative = file.delete_prefix("#{root}/")
+    originals.fetch(relative, relative)
+  end
+
+  def run_trufflehog(trufflehog, root, dumps_dir, exclude:, sources:, originals:)
     command = [
       trufflehog, 'filesystem', root, dumps_dir,
       '--config', DETECTORS,
@@ -17,7 +22,7 @@ module ShippedSecrets
       '--log-level=2', '--no-verification', '--no-ignore-tag', '--no-update', '--json', '--fail-on-scan-errors'
     ]
     stdout, stderr, status = Open3.capture3(*command)
-    check_scan_status(stderr, status, root, sources)
+    check_scan_status(stderr, status, root, sources, originals)
 
     results = stdout.each_line.map do |line|
       parsed = JSON.parse(line)
@@ -44,25 +49,25 @@ module ShippedSecrets
   end
 
   # Messages and error details can quote input bytes. Display only paths matched to shipped files.
-  def check_scan_status(stderr, status, root, sources)
+  def check_scan_status(stderr, status, root, sources, originals)
     errors = scan_errors(stderr)
     return if errors.empty? && status.success?
 
-    names = shipped_names(errors, root, sources)
+    names = shipped_names(errors, root, sources, originals)
     message = 'TruffleHog could not scan everything'
     message += " in #{names.join(', ')}" unless names.empty?
     message += " (#{status})" unless status.success?
     raise message
   end
 
-  def shipped_names(errors, root, sources)
+  def shipped_names(errors, root, sources, originals)
     paths = errors.filter_map do |entry|
       path = entry['path']
       sources.fetch(path, path)
     end
     return [] if paths.empty?
 
-    (shipped_files(root) & paths).map { |file| file.delete_prefix("#{root}/").inspect }
+    (shipped_files(root) & paths).map { |file| shipped_path(file, root, originals).inspect }
   end
 
   # In 3.99.7 some skipped archive chunks are logged only at verbosity 2, even with --fail-on-scan-errors.
