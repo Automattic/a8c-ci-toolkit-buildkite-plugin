@@ -144,7 +144,7 @@ def update_annotation(title, module_name, list, style, state)
     tests_count = list.map(&:key).uniq.count # Count the number of tests that failed, even if some tests might have multiple assertion failures
     puts "#{tests_count} test(s) #{state} (#{list.count} distinct assertion failures in total). Reporting them as a `#{annotation_context}` Buildkite #{style} annotation.\n\n"
     module_title = module_name ? " (#{module_name})" : ''
-    markdown = "#### #{title}#{module_title}: #{tests_count} tests #{state} (#{list.count} distinct assertion failure(s) in total)\n\n" + list.map(&:to_s).join("\n")
+    markdown = "#### #{title}#{module_title}: #{tests_count} tests #{state} (#{list.count} distinct assertion failure(s) in total)\n\n" + list.join("\n")
     puts markdown
     system('buildkite-agent', 'annotate', markdown, '--style', style, '--context', annotation_context)
   end
@@ -211,8 +211,7 @@ end
 # Main
 ###################
 
-file = File.open(junit_path)
-xmldoc = REXML::Document.new(file)
+xmldoc = File.open(junit_path) { |file| REXML::Document.new(file) }
 
 failures = []
 flakies = []
