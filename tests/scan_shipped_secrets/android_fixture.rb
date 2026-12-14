@@ -1,0 +1,64 @@
+# frozen_string_literal: true
+
+# Build a small APK or AAB with actual AAPT2-compiled resources.
+module AndroidFixture
+  def android_package(dir, extension, token, aapt2)
+    manifest = write(dir, 'AndroidManifest.xml', '<manifest package="org.example.scanner"><application/></manifest>')
+    write(dir, 'res/values/test.xml', %(<resources><string name="zendesk_token">#{token}</string></resources>))
+    write(dir, 'res/xml/test.xml', %(<config zendesk="#{token}"/>))
+    system(aapt2, 'compile', '--dir', 'res', '-o', 'compiled.zip', chdir: dir, exception: true)
+    bundle = extension == 'aab'
+    flags = bundle ? ['--proto-format'] : []
+    system(aapt2, 'link', *flags, '--manifest', manifest, '-o', 'resources.zip', 'compiled.zip', chdir: dir, exception: true)
+    if bundle
+      system(aapt2, 'optimize', '--shorten-resource-paths', '-o', 'shortened.zip', 'resources.zip', chdir: dir, exception: true)
+    end
+
+    prefix = bundle ? 'feature/' : ''
+    entries = {}
+    compiled = File.join(dir, 'linked')
+    system('unzip', '-q', bundle ? 'shortened.zip' : 'resources.zip', '-d', compiled, chdir: dir, exception: true)
+    Dir.glob('**/*', base: compiled).each do |name|
+      file = File.join(compiled, name)
+      next unless File.file?(file)
+
+      data = File.binread(file)
+      if bundle && name == 'AndroidManifest.xml'
+        name = "manifest/#{name}"
+        entries["base/#{name}"] = data
+      end
+      entries[prefix + name] = data
+    end
+    entries[prefix + (bundle ? 'dex/classes2.dex' : 'classes2.dex')] = fixture_dex(token)
+    entries["#{prefix}lib/arm64-v8a/libdemo.so"] = "\x7fELF\0zendesk\0".b + token.encode('UTF-16LE').b
+    %w[settings.txt Settings.txt Été[1].txt].each { |name| entries[prefix + "assets/#{name}"] = "zendesk #{token}" }
+    entries["#{prefix}assets/Grün.txt".encode('IBM437').b] = "zendesk #{token}"
+    entries[prefix + 'assets/token?[prod]*.txt'] = "zendesk #{token}"
+    entries[prefix + 'assets/tokenXpanything.txt'] = 'ordinary resource'
+    entries['-x'] = "zendesk #{token}" unless bundle
+    if bundle
+      entries['BundleConfig.pb'] = ''
+      entries['BUNDLE-METADATA/build.txt'] = "zendesk #{token}"
+    end
+    write_zip(File.join(dir, "demo.#{extension}"), entries)
+  end
+
+  def fixture_dex(token)
+    # Separate the detector keyword from its value by more than one scanner chunk, as in a sorted DEX pool.
+    strings = [token, "sk_live_#{token[0, 24]}#{' ' * 16}", 't' * 32_768, 'zendesk'].sort
+    data = "\0".b * (112 + (4 * strings.size))
+    data[0, 8] = "dex\n039\0"
+    data[56, 8] = [strings.size, 112].pack('V2')
+    strings.each_with_index do |value, index|
+      data[112 + (4 * index), 4] = [data.bytesize].pack('V')
+      length = value.bytesize
+      while length >= 128
+        data << ((length & 127) | 128)
+        length >>= 7
+      end
+      data << length << value << "\0"
+    end
+    data[32, 12] = [data.bytesize, 112, 0x12345678].pack('V3')
+    data
+  end
+end

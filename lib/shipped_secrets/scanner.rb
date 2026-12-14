@@ -3,9 +3,9 @@
 require 'digest'
 require 'fileutils'
 require 'find'
-require 'json'
 require 'open3'
 require 'tmpdir'
+require_relative 'android_package'
 require_relative 'binary_inputs'
 require_relative 'package'
 require_relative 'trufflehog'
@@ -40,11 +40,8 @@ module ShippedSecrets
       if %w[.apk .aab].include?(File.extname(archive_zip).downcase)
         on_root&.call(File.extname(archive_zip).casecmp?('.aab') ? 'Bundle modules' : 'APK contents')
         Dir.mkdir(extracted)
-        helper = File.join(__dir__, 'prepare_android.py')
-        paths, error, status = Open3.capture3('python3', '-I', helper, archive_zip, extracted)
-        raise "Could not scan #{archive_zip.inspect}: #{error.strip}" unless status.success?
-
-        return scan_tree(extracted, work, trufflehog: trufflehog, originals: JSON.parse(paths))
+        originals = AndroidPackage.new(archive_zip, extracted).prepare
+        return scan_tree(extracted, work, trufflehog: trufflehog, originals: originals)
       end
 
       # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
@@ -61,6 +58,8 @@ module ShippedSecrets
       root = archive_root(extracted, archive_zip, &on_root)
       scan_tree(root, work, trufflehog: trufflehog)
     end
+  rescue AndroidPackage::Error => e
+    raise "Could not scan #{archive_zip.inspect}: #{e.message}"
   end
 
   def archive_root(extracted, archive_zip)

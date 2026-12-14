@@ -3,7 +3,7 @@
 set -euo pipefail
 
 # Run `tests/scan_shipped_secrets/test_on_agent.sh` as a non-root Mac or Android agent user with Ruby,
-# RubyGems, Python 3 and unzip. Check the wrapper's self-install from a scratch directory,
+# RubyGems, Python 3 and Info-ZIP's zip and unzip. Check the wrapper's self-install from a scratch directory,
 # then run the scanner specs with the agent's real filesystem permissions and archive tools.
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"

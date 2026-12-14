@@ -71,7 +71,7 @@ Only the commands whose dependencies the image provides will work, of course —
 
 `scan_shipped_secrets` reports the detector, a 16-character SHA-256 prefix, and the path in the shipped app. An exit of 2 means the scan was incomplete. A baseline entry cannot clear it. For example, a password-protected resource must be made scannable, replaced, or removed from the shipped app.
 
-On Android, pass the release APK or AAB directly. The scanner reads DEX strings, uses Android SDK Build Tools’ `aapt2` to decode compiled manifests and resources, and checks assets and native libraries. For bundles it scans the modules, including dynamic features and asset packs. The scan excludes store-only files such as ProGuard mappings under `BUNDLE-METADATA/`.
+On Android, pass the release APK or AAB directly. The scanner uses the system Info-ZIP `unzip` and `zip` commands to read the package and Android SDK Build Tools’ `aapt2` to decode compiled manifests and resources. It also checks DEX strings, assets and native libraries. For bundles it scans the modules, including dynamic features and asset packs. The scan excludes store-only files such as ProGuard mappings under `BUNDLE-METADATA/`.
 
 DEX scanning reads literals and printable byte sequences. A detector that needs a nearby keyword can miss a value when the compiler stores the two far apart. The prototype supports DEX versions 035 and 037–040. It reports an incomplete scan for other versions. Assets go through the same TruffleHog filesystem scan as on Apple.
 
