@@ -38,11 +38,11 @@ _None._
 
 ### New Features
 
-- `scan_shipped_secrets` now also detects bare hex keys of 32 to 64 characters and URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings.
+- `scan_shipped_secrets` now also detects bare hex keys of 32 to 64 characters and URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings. [#279]
 
 ### Bug Fixes
 
-- `scan_shipped_secrets` no longer reports all-hex values as `ZendeskShapedToken`. Zendesk tokens are mixed-case alphanumerics; standalone hex values are reported as `BareHexKey` instead.
+- `scan_shipped_secrets` no longer reports all-hex values as `ZendeskShapedToken`. Zendesk tokens are mixed-case alphanumerics; standalone hex values are reported as `BareHexKey` instead. [#279]
 
 ### Internal Changes
 
