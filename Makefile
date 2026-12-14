@@ -7,6 +7,7 @@ lint: buildkite-plugin-lint rubocop shellcheck
 test: buildkite-plugin-test rspec
 
 docker_run := docker run -t --rm -v "${PWD}"/:/plugin -w /plugin
+rspec_setup := apt-get update -qq && apt-get install -y --no-install-recommends zip && gem install --silent rspec -v 3.13.0
 
 buildkite-plugin-lint:
 	@echo ~~~ 🕵️ Plugin Linter
@@ -28,9 +29,9 @@ buildkite-plugin-test:
 rspec:
 	@echo ~~~ 🔬 Rspec
 	$(docker_run) ruby:$(RUBY_VERSION) /bin/bash -c \
-	  "apt-get update -qq && apt-get install -y --no-install-recommends zip && gem install --silent rspec -v 3.13.0 && rspec tests/*.rb"
+	  "$(rspec_setup) && rspec tests/*.rb"
 
 rspec-scan-shipped-secrets:
 	@echo ~~~ 🔬 Rspec for scan_shipped_secrets, with TruffleHog
 	$(docker_run) ruby:$(RUBY_VERSION) /bin/bash -c \
-	  "apt-get update -qq && apt-get install -y --no-install-recommends zip && bin/install_trufflehog_binary --install-dir /usr/local/bin && gem install --silent rspec -v 3.13.0 && TRUFFLEHOG_REQUIRED=1 rspec tests/test_scan_shipped_secrets.rb"
+	  "$(rspec_setup) && bin/install_trufflehog_binary --install-dir /usr/local/bin && TRUFFLEHOG_REQUIRED=1 rspec tests/test_scan_shipped_secrets.rb"

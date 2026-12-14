@@ -56,10 +56,10 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def prepare_dumps(root, dumps_dir, opaque: Set.new, android: false, &observe)
+  def prepare_dumps(root, dumps_dir, opaque: Set.new, files: shipped_files(root), android: false, &observe)
     sources = {}
     plists = {}
-    shipped_files(root).each_with_index do |path, index|
+    files.each_with_index do |path, index|
       case binary_format(path, android: android)
       when :mach_o, :android_binary
         dump = File.join(dumps_dir, "#{index}.txt")

@@ -37,16 +37,15 @@ module ShippedSecrets
   def scan_archive(archive_zip, trufflehog:, &on_root)
     Dir.mktmpdir('shipped-secrets') do |work|
       extracted = File.join(work, 'archive')
+      Dir.mkdir(extracted)
       if %w[.apk .aab].include?(File.extname(archive_zip).downcase)
         on_root&.call(File.extname(archive_zip).casecmp?('.aab') ? 'Bundle modules' : 'APK contents')
-        Dir.mkdir(extracted)
-        originals = AndroidPackage.new(archive_zip, extracted).prepare
-        return scan_tree(extracted, work, trufflehog: trufflehog, originals: originals)
+        paths = AndroidPackage.new(archive_zip, extracted).prepare
+        return scan_tree(extracted, work, trufflehog: trufflehog, android_paths: paths)
       end
 
       # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
       File.symlink(File.absolute_path(archive_zip), File.join(work, 'input.zip'))
-      Dir.mkdir(extracted)
       _, _, status = Open3.capture3('unzip', '-q', 'input.zip', '-d', 'archive', chdir: work)
       # Restored directory modes must permit traversal and cleanup of this private copy, even on failure.
       Find.find(extracted) do |path|
@@ -86,7 +85,8 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def scan_tree(root, work, trufflehog:, originals: {})
+  def scan_tree(root, work, trufflehog:, android_paths: nil)
+    paths = android_paths || shipped_files(root).to_h { |file| [file, file.delete_prefix("#{root}/").scrub] }
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
     values = Set.new
@@ -94,17 +94,22 @@ module ShippedSecrets
     collect = lambda do |path, value|
       each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
-    sources = prepare_dumps(root, dumps_dir, opaque: opaque, android: !originals.empty?, &collect)
+    sources = prepare_dumps(root, dumps_dir, opaque: opaque, files: paths.keys, android: !android_paths.nil?) do |file, value|
+      collect.call(paths.fetch(file), value)
+    end
 
     exclude = File.join(work, 'exclude-binaries.txt')
     binaries = sources.values.uniq.reject { |path| xml_plist?(path) }
     File.write(exclude, binaries.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
-    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources, originals: originals)
+    # A generated dump and its source share the same shipped path in findings and diagnostics.
+    sources.each { |dump, source| paths[dump] = paths.fetch(source) }
+    paths.transform_keys! { |file| trufflehog_path(file) } unless android_paths
+    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, paths: paths)
     packaged = {}
     results.each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
-      origin = sources.fetch(file, file)
+      origin = paths.fetch(file) { raise 'TruffleHog reported a finding outside the scan inputs' }
       detector = detector_name(result)
       value = secret(result)
       if detector != 'DecodedShippedStrings'
@@ -120,12 +125,12 @@ module ShippedSecrets
         collect.call(origin, value)
       end
     end
-    confirm_archive_lines(packaged) { |file, line| collect.call(sources.fetch(file, file), line) }
-    consolidate_findings(values, root, originals)
+    confirm_archive_lines(packaged) { |file, line| collect.call(paths.fetch(file), line) }
+    consolidate_findings(values)
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity
-  def consolidate_findings(values, root, originals)
+  def consolidate_findings(values)
     # TruffleHog's URI digest can omit a query or part of the path. Keep its
     # existing approvals for the same HTTP credential in the same shipped file.
     uri_credentials = values.filter_map { |name, value, path| [path, http_credential(value)] if name == 'URI' }.to_set
@@ -133,7 +138,7 @@ module ShippedSecrets
       next if name == 'URLWithCredentials' && uri_credentials.include?([path, http_credential(value)])
       next if name == 'ZendeskShapedToken' && values.include?(['BareHexKey', value, path])
 
-      Finding.new(detector: name, digest: digest(value), path: shipped_path(path, root, originals))
+      Finding.new(detector: name, digest: digest(value), path: path)
     end
   end
 

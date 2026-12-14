@@ -86,7 +86,7 @@ module ShippedSecretsFixtures
     false
   end
 
-  # A stored (uncompressed) zip, so the specs don't need `zip`, which the Ruby Docker image lacks.
+  # Writing stored entries directly lets fixtures control name encoding, duplicates and directory order.
   def write_zip(destination, entries, reverse_directory: false)
     File.open(destination, 'wb') do |io|
       central = entries.map do |name, data|

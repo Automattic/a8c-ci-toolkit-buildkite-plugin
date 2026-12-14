@@ -45,7 +45,7 @@ module AndroidFixture
 
   def fixture_dex(token)
     # Separate the detector keyword from its value by more than one scanner chunk, as in a sorted DEX pool.
-    strings = [token, "sk_live_#{token[0, 24]}#{' ' * 16}", 't' * 32_768, 'zendesk'].sort
+    strings = [ShippedSecretsFixtures::FAKE_HEX_KEY, token, "sk_live_#{token[0, 24]}#{' ' * 16}", 't' * 32_768, 'zendesk'].sort
     data = "\0".b * (112 + (4 * strings.size))
     data[0, 8] = "dex\n039\0"
     data[56, 8] = [strings.size, 112].pack('V2')

@@ -266,6 +266,16 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     expect(output).not_to include('private details')
   end
 
+  it 'rejects a finding with an unknown source without printing the supplied path' do
+    result = { Raw: 'private value', SourceMetadata: { Data: { Filesystem: { file: 'private path' } } } }
+    trufflehog = stub_trufflehog(dir, "echo '#{result.to_json}'")
+    output, status = scan(fake_app(dir, 'demo.app'), baseline: empty_baseline(dir), trufflehog: trufflehog)
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('outside the scan inputs')
+    expect(output).not_to include('private value', 'private path')
+  end
+
   it 'identifies an invalid baseline entry without logging its contents' do
     baseline = write(dir, 'baseline.yml', "- detector: X\n  digest: private-test-data\n  reason: Fixture.\n")
     output, status = scan(fake_app(dir, 'demo.app'), baseline: baseline)
@@ -442,6 +452,16 @@ context 'scan_shipped_secrets with TruffleHog' do
 
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("ZendeskShapedToken  #{token_digest}  Demo.app/ReadOnly/config.json")
+  end
+
+  it 'matches findings to legacy ZIP filenames even when unzip writes non-UTF-8 bytes' do
+    skip 'macOS cannot extract invalid UTF-8 filenames' if RUBY_PLATFORM.include?('darwin')
+    resource = 'Payload/Demo.app/Grüße.txt'.encode('IBM437').b
+    archive = write_zip(File.join(dir, 'legacy.ipa'), { resource => "zendesk #{ShippedSecretsFixtures::FAKE_TOKEN}" })
+    output, status = scan(archive, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  Demo.app/Gr")
   end
 
   it 'reports UTF-8 app and archive paths under a C locale' do
@@ -1104,7 +1124,8 @@ context 'scan_shipped_secrets on Android' do
     entries = {
       'BundleConfig.pb' => '', '-x' => 'metadata', 'a\\b' => 'root metadata', 'base/a[1]*.pb' => 'module descriptor',
       'base/manifest/AndroidManifest.xml' => 'manifest',
-      'base/assets/one' => 'alpha', 'BUNDLE-METADATA/build.txt' => 'unused', 'base/assets/two' => 'bravo'
+      'base/assets/one' => 'alpha', 'BUNDLE-METADATA/tool/build.txt' => 'unused',
+      'META-INF/signatures/info' => 'metadata', 'base/assets/two' => 'bravo'
     }
     package = write_zip(File.join(dir, 'ordered.aab'), entries, reverse_directory: true)
     File.binwrite(package, File.binread(package).sub('unused', 'broken'))
@@ -1114,8 +1135,8 @@ context 'scan_shipped_secrets on Android' do
     Dir.mkdir(root)
     paths = ShippedSecrets::AndroidPackage.new(package, root).prepare.invert
     expect(paths.keys).to contain_exactly('base/manifest/AndroidManifest.xml', 'base/assets/one', 'base/assets/two')
-    expect(File.binread(File.join(root, paths.fetch('base/assets/one')))).to eq('alpha')
-    expect(File.binread(File.join(root, paths.fetch('base/assets/two')))).to eq('bravo')
+    expect(File.binread(paths.fetch('base/assets/one'))).to eq('alpha')
+    expect(File.binread(paths.fetch('base/assets/two'))).to eq('bravo')
   end
 
   it 'rejects an entry with a bad checksum before decoding it' do
@@ -1175,10 +1196,12 @@ context 'scan_shipped_secrets on Android' do
       paths << '-x' if ext == 'apk'
       dex = ext == 'aab' ? 'feature/dex/classes2.dex' : 'classes2.dex'
       stripe_digest = ShippedSecrets.digest("sk_live_#{ShippedSecretsFixtures::FAKE_TOKEN[0, 24]}")
+      hex_digest = ShippedSecrets.digest(ShippedSecretsFixtures::FAKE_HEX_KEY)
       output, status = scan(package, baseline: empty_baseline(dir))
       expect(status.exitstatus).to eq(1), output
+      expect(output).to include("#{package.inspect} → #{(ext == 'aab' ? 'Bundle modules' : 'APK contents').inspect}")
       paths.each { |path| expect(output).to include("ZendeskShapedToken  #{digest}  #{prefix}#{path}") }
-      expect(output).to include("Stripe  #{stripe_digest}  #{dex}")
+      expect(output).to include("Stripe  #{stripe_digest}  #{dex}", "BareHexKey  #{hex_digest}  #{dex}")
       expect(output).not_to include("ZendeskShapedToken  #{digest}  #{dex}")
       xml_path = ext == 'aab' ? %r{feature/res/[^/]+\.xml$} : %r{res/xml/test\.xml$}
       expect(output).to match(/^  UNAPPROVED  ZendeskShapedToken  #{digest}  #{xml_path}/)
@@ -1187,10 +1210,11 @@ context 'scan_shipped_secrets on Android' do
       entries = [['ZendeskShapedToken', digest], ['Stripe', stripe_digest]].map do |detector, approved_digest|
         { 'detector' => detector, 'digest' => approved_digest, 'reason' => 'Synthetic fixture.' }
       end
+      entries << { 'detector' => 'BareHexKey', 'path' => dex, 'reason' => 'Synthetic DEX fixture.' }
       baseline = write(dir, 'approved.yml', entries.to_yaml)
       output, status = scan(package, baseline: baseline)
       expect(status.exitstatus).to eq(0), output
-      expect(output).to include("#{paths.size + 2} approved finding(s), 0 not in the baseline.")
+      expect(output).to include("#{paths.size + 3} approved finding(s), 0 not in the baseline.", "1 BareHexKey finding(s) by path #{dex}")
     end
   end
 end
