@@ -28,9 +28,9 @@ buildkite-plugin-test:
 rspec:
 	@echo ~~~ 🔬 Rspec
 	$(docker_run) ruby:$(RUBY_VERSION) /bin/bash -c \
-	  "gem install --silent rspec -v 3.13.0 && rspec tests/*.rb"
+	  "apt-get update -qq && apt-get install -y --no-install-recommends zip && gem install --silent rspec -v 3.13.0 && rspec tests/*.rb"
 
 rspec-scan-shipped-secrets:
 	@echo ~~~ 🔬 Rspec for scan_shipped_secrets, with TruffleHog
 	$(docker_run) ruby:$(RUBY_VERSION) /bin/bash -c \
-	  "bin/install_trufflehog_binary --install-dir /usr/local/bin && gem install --silent rspec -v 3.13.0 && TRUFFLEHOG_REQUIRED=1 rspec tests/test_scan_shipped_secrets.rb"
+	  "apt-get update -qq && apt-get install -y --no-install-recommends zip && bin/install_trufflehog_binary --install-dir /usr/local/bin && gem install --silent rspec -v 3.13.0 && TRUFFLEHOG_REQUIRED=1 rspec tests/test_scan_shipped_secrets.rb"

@@ -87,14 +87,17 @@ module ShippedSecretsFixtures
   end
 
   # A stored (uncompressed) zip, so the specs don't need `zip`, which the Ruby Docker image lacks.
-  def write_zip(destination, entries)
+  def write_zip(destination, entries, reverse_directory: false)
     File.open(destination, 'wb') do |io|
       central = entries.map do |name, data|
         offset = io.pos
         crc = Zlib.crc32(data)
-        io.write([0x04034b50, 20, 0, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0].pack('VvvvvvVVVvv'), name, data)
-        [0x02014b50, 20, 20, 0, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset].pack('VvvvvvvVVVvvvvvVV') + name
-      end.join
+        flags = name.encoding == Encoding::UTF_8 && !name.ascii_only? ? 0x800 : 0
+        io.write([0x04034b50, 20, flags, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0].pack('VvvvvvVVVvv'), name, data)
+        [0x02014b50, 20, 20, flags, 0, 0, 0, crc, data.bytesize, data.bytesize, name.bytesize, 0, 0, 0, 0, 0, offset].pack('VvvvvvvVVVvvvvvVV') + name.b
+      end
+      central.reverse! if reverse_directory
+      central = central.join
       directory_offset = io.pos
       io.write(central)
       io.write([0x06054b50, 0, 0, entries.size, entries.size, central.bytesize, directory_offset, 0].pack('VvvvvVVv'))
