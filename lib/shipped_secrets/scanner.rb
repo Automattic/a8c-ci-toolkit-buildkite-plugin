@@ -81,10 +81,7 @@ module ShippedSecrets
     values = Set.new
     opaque = Set.new
     collect = lambda do |path, value|
-      value.each_line(chomp: true) do |line|
-        detector = standalone_detector(line)
-        values << [detector, line, path] if detector
-      end
+      each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
     sources = prepare_dumps(root, dumps_dir, opaque: opaque, &collect)
 
@@ -93,36 +90,27 @@ module ShippedSecrets
     File.write(exclude, binaries.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
+    packaged = {}
     results.each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
       origin = sources.fetch(file, file)
       detector = detector_name(result)
-      if detector == 'DecodedShippedStrings'
-        if (block = decoded_block(result, opaque.include?(file)))
-          collect.call(origin, block)
-        end
-      else
-        values << [detector, secret(result), origin]
+      value = secret(result)
+      if detector != 'DecodedShippedStrings'
+        values << [detector, value, origin]
+      elsif result['DecoderName'] == 'PLAIN'
+        # Physical text and generated dumps were checked directly. An engine
+        # result for an opaque file can come from an unpacked member.
+        next unless opaque.include?(file)
+
+        each_standalone_value(value) { |_name, line| (packaged[file] ||= Set.new) << line }
+      elsif result['DecoderName'] != 'UTF16'
+        # The engine's UTF-16 decoder joins scattered bytes (trufflesecurity/trufflehog#5611).
+        collect.call(origin, value)
       end
     end
+    confirm_archive_lines(packaged) { |file, line| collect.call(sources.fetch(file, file), line) }
     consolidate_findings(values, root)
-  end
-
-  # Only TruffleHog can see the contents it unpacked or decoded. Its UTF-16
-  # decoder joins scattered bytes (trufflesecurity/trufflehog#5611).
-  def decoded_block(result, opaque)
-    case result['DecoderName']
-    when 'UTF16' then return
-    when 'PLAIN'
-      return unless opaque
-
-      block = secret(result)
-      # A leading LF proves a line boundary. A later archive chunk can otherwise
-      # start halfway through a value. Its overlap already covers the full line.
-      line = result.dig('SourceMetadata', 'Data', 'Filesystem', 'line')
-      return block.partition("\n").last if line.to_i > 1 && !block.start_with?("\n")
-    end
-    secret(result)
   end
 
   def consolidate_findings(values, root)

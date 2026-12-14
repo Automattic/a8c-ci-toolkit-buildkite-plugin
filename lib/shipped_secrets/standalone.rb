@@ -6,6 +6,13 @@ require 'uri'
 module ShippedSecrets
   module_function
 
+  def each_standalone_value(text)
+    text.each_line(chomp: true) do |line|
+      detector = standalone_detector(line)
+      yield detector, line if detector
+    end
+  end
+
   def standalone_detector(value)
     return unless value.ascii_only?
 
@@ -24,6 +31,22 @@ module ShippedSecrets
      uri.password && URI::DEFAULT_PARSER.unescape(uri.password)]
   rescue URI::InvalidURIError, URI::InvalidComponentError
     nil
+  end
+
+  # A chunk edge can turn a prefix or suffix into a finding. Confirm candidates
+  # against the complete archive members before asking an owner to approve them.
+  def confirm_archive_lines(packaged)
+    return if packaged.empty?
+
+    candidates = packaged.transform_values(&:to_a)
+    helper = File.join(__dir__, 'archive_lines.py')
+    output, _, status = Open3.capture3('python3', '-I', helper, stdin_data: JSON.generate(candidates))
+    raise 'Could not confirm standalone findings in packaged resources' unless status.success?
+
+    JSON.parse(output).each do |file, indices|
+      lines = candidates.fetch(file)
+      (indices ? lines.values_at(*indices) : lines).each { |line| yield file, line }
+    end
   end
 
   def each_resource_line(path)

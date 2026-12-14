@@ -465,7 +465,8 @@ context 'scan_shipped_secrets with TruffleHog' do
     labels = Array.new(2500) { |index| "build-#{Digest::SHA256.hexdigest("build #{index}")}" }
     app = File.join(dir, 'demo.app')
     write(app, 'labels.txt', labels.join("\n"))
-    write_zip(File.join(app, 'Labels.zip'), { 'labels.txt' => labels.join("\n") })
+    checksums = Array.new(2000) { |index| Digest::SHA512.hexdigest("public checksum #{index}") }
+    write_zip(File.join(app, 'Labels.zip'), { 'labels.txt' => labels.join("\n"), 'SHA512SUMS' => checksums.join("\n") })
 
     output, status = scan(app, baseline: empty_baseline(dir))
 
