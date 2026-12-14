@@ -373,6 +373,20 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(key)
   end
 
+  it 'ignores low-variety hex runs such as zero padding' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    zeros = '0' * 36
+    pattern = 'deadbeef' * 4
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}#{zeros}\0#{pattern}\0apiKey\0#{key}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo",
+                              '0 approved finding(s), 1 not in the baseline.')
+  end
+
   it 'reports a hex value next to zendesk once, as a bare hex key' do
     key = Digest::SHA256.hexdigest('synthetic hex Zendesk fixture')[0, 40]
     app = File.join(dir, 'demo.app')

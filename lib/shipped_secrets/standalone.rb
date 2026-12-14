@@ -13,12 +13,19 @@ module ShippedSecrets
     end
   end
 
+  # A random 32-character hex key has fewer distinct digits less than once in ten million.
+  MIN_DISTINCT_HEX_DIGITS = 8
+
   def standalone_detector(value)
     return unless value.ascii_only?
 
-    return 'BareHexKey' if value.match?(/\A[0-9a-fA-F]{32,64}\z/)
+    return 'BareHexKey' if bare_hex_key?(value)
 
     'URLWithCredentials' if http_credential(value)
+  end
+
+  def bare_hex_key?(value)
+    value.match?(/\A[0-9a-fA-F]{32,64}\z/) && value.downcase.chars.uniq.size >= MIN_DISTINCT_HEX_DIGITS
   end
 
   def http_credential(value)
