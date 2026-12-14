@@ -5,14 +5,15 @@ require 'fileutils'
 require 'find'
 require 'json'
 require 'open3'
+require 'set'
 require 'tmpdir'
 require_relative 'binary_inputs'
 require_relative 'trufflehog'
+require_relative 'standalone'
 
 # Finds credentials in what an .xcarchive, an .ipa or a built .app ships, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
   DETECTORS = File.join(__dir__, 'detectors.yml')
-  LINE_ANCHORED_DETECTORS = %w[BareHexKey URLWithCredentials].freeze
 
   Finding = Struct.new(:detector, :digest, :path, keyword_init: true) do
     def to_s
@@ -77,13 +78,20 @@ module ShippedSecrets
   def scan_tree(root, work, trufflehog:)
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
-    sources = prepare_dumps(root, dumps_dir)
+    standalone = Set.new
+    sources = prepare_dumps(root, dumps_dir) do |path, value|
+      value.each_line(chomp: true) do |line|
+        detector = standalone_detector(line)
+        standalone << Finding.new(detector: detector, digest: digest(line), path: path.delete_prefix("#{root}/")) if detector
+      end
+    end
 
     exclude = File.join(work, 'exclude-binaries.txt')
-    File.write(exclude, sources.values.uniq.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
+    binaries = sources.values.uniq.reject { |path| xml_plist?(path) }
+    File.write(exclude, binaries.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
-    results.reject { |result| utf16_line_match?(result) }.map do |result|
+    engine = results.map do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
       origin = sources.fetch(file, file)
       Finding.new(
@@ -91,7 +99,8 @@ module ShippedSecrets
         digest: digest(secret(result)),
         path: origin.delete_prefix("#{root}/")
       )
-    end.uniq
+    end
+    (engine + standalone.to_a).uniq
   end
 
   # `Raw` holds only one part of a multi-part credential, such as an OAuth client ID without its secret.
@@ -102,11 +111,5 @@ module ShippedSecrets
 
   def detector_name(result)
     result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
-  end
-
-  # Revisit once TruffleHog's UTF-16 decoder keeps newlines (trufflesecurity/trufflehog#5611); a test fails when it does.
-  # Until then ^…$ spans the decoder's whole output, which in binary files can be scattered bytes, such as Assets.car's block index.
-  def utf16_line_match?(result)
-    result['DecoderName'] == 'UTF16' && LINE_ANCHORED_DETECTORS.include?(detector_name(result))
   end
 end

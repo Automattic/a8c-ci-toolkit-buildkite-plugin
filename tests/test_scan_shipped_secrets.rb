@@ -389,16 +389,70 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(status.exitstatus).to eq(0), output
   end
 
-  it 'runs a TruffleHog whose UTF-16 decoder still drops line breaks' do
-    write(dir, 'Localizable.strings', "\"title\" = \"Demo\";\n#{ShippedSecretsFixtures::FAKE_HEX_KEY}\n\"done\" = \"OK\";\n".encode('UTF-16LE').b)
-    stdout, status = Open3.capture2('trufflehog', 'filesystem', dir, '--config', ShippedSecrets::DETECTORS,
-                                    '--no-verification', '--no-update', '--json', err: File::NULL)
-    decoders = stdout.each_line.map { |line| JSON.parse(line)['DecoderName'] }
-
+  it 'reports every distinct hex value in a dense shipped plist' do
+    keys = Array.new(160) { |index| Digest::SHA256.hexdigest("synthetic plist row #{index}")[0, 32] }
+    script = 'import plistlib, sys; sys.stdout.buffer.write(plistlib.dumps(sys.stdin.read().splitlines(), fmt=plistlib.FMT_BINARY))'
+    plist, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: keys.join("\n"), binmode: true)
     expect(status).to be_success
-    expect(decoders).not_to include('UTF16'),
-                            'TruffleHog keeps line breaks in UTF-16 now (trufflesecurity/trufflehog#5611). ' \
-                            'ShippedSecrets.utf16_line_match? would hide real keys in UTF-16 text: decide whether to keep it.'
+    app = File.join(dir, 'demo.app')
+    write(app, 'Settings.plist', plist)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output.scan(/UNAPPROVED  BareHexKey  (\h{16})  demo\.app\/Settings\.plist/).flatten)
+      .to match_array(keys.map { |key| ShippedSecrets.digest(key) })
+    expect(output).not_to include(*keys)
+  end
+
+  it 'finds a standalone value in an XML plist string' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    app = File.join(dir, 'demo.app')
+    write(app, 'Settings.plist', %(<plist version="1.0"><dict><key>client</key><string>#{key}</string></dict></plist>))
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/Settings.plist")
+  end
+
+  it 'ignores prefixed build identifiers across engine chunk boundaries' do
+    labels = Array.new(2500) { |index| "build-#{Digest::SHA256.hexdigest("build #{index}")}" }
+    app = File.join(dir, 'demo.app')
+    write(app, 'labels.txt', labels.join("\n"))
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(0), output
+  end
+
+  it 'finds the same complete line in plain and UTF-16 resources' do
+    app = File.join(dir, 'demo.app')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    text = "title\r\n#{key}\r\ndone\r\n"
+    write(app, 'ascii.txt', text)
+    { 'UTF-16LE' => "\xff\xfe".b, 'UTF-16BE' => "\xfe\xff".b }.each do |encoding, bom|
+      write(app, "#{encoding}.txt", bom + text.encode(encoding).b)
+      write(app, "#{encoding}-no-bom.txt", text.encode(encoding).b)
+    end
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output.scan("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/").size).to eq(5)
+    expect(output).to include('0 approved finding(s), 5 not in the baseline.')
+  end
+
+  it 'reports only the stored hex key where ASCII meets a UTF-16 Mach-O string' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', ShippedSecretsFixtures::MACH_O_HEADER + "labelValue\0".b + key.encode('UTF-16LE').b + "\0\0".b)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo",
+                              '0 approved finding(s), 1 not in the baseline.')
   end
 
   it 'fails on a URL with credentials before its host, without printing them' do
