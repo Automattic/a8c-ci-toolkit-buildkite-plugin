@@ -34,8 +34,8 @@ module ShippedSecrets
     raise ArgumentError, "Expected a .app directory: #{path}" unless File.extname(File.expand_path(path)) == '.app'
   end
 
-  # Returns the findings in the part of an .xcarchive.zip or .ipa that ships: Products/ or Payload/.
-  def scan_archive(archive_zip, trufflehog:)
+  # Yields the selected directory relative to the archive and returns the findings in it.
+  def scan_archive(archive_zip, trufflehog:, &on_root)
     Dir.mktmpdir('shipped-secrets') do |work|
       extracted = File.join(work, 'archive')
       # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
@@ -49,7 +49,8 @@ module ShippedSecrets
       end
       raise "unzip failed for #{archive_zip.inspect} (exit #{status.exitstatus})" unless status.success?
 
-      scan_tree(archive_root(extracted, archive_zip), work, trufflehog: trufflehog)
+      root = archive_root(extracted, archive_zip, &on_root)
+      scan_tree(root, work, trufflehog: trufflehog)
     end
   end
 
@@ -61,6 +62,7 @@ module ShippedSecrets
     root = File.realpath(File.join(directory, roots.first))
     raise ArgumentError, "Expected a shipped directory inside #{archive_zip}" unless root.start_with?("#{directory}/") && File.directory?(root)
 
+    yield "#{roots.first}/" if block_given?
     root
   end
 

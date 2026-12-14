@@ -43,6 +43,7 @@ _None._
 ### Bug Fixes
 
 - `scan_shipped_secrets` reports a standalone hex value near Zendesk as `BareHexKey` once. Contextual matches in longer strings keep their `ZendeskShapedToken` identity, and existing `URI` approvals still apply to the same HTTP credential. For a standalone hex value previously approved as `ZendeskShapedToken`, update the detector name and keep the digest. [#279]
+- `scan_shipped_secrets` shows each input path and the directory it scans inside each archive. [#281]
 
 ### Internal Changes
 

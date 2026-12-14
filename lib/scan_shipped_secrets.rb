@@ -38,13 +38,17 @@ begin
 
   baseline = ShippedSecrets.load_baseline(options[:baseline])
   ARGV.each { |input| ShippedSecrets.validate_input(input) }
+  $stdout.sync = true
   findings = with_trufflehog(options[:trufflehog]) do |trufflehog|
     puts '--- :lock: Scanning for shipped credentials'
     ARGV.flat_map do |input|
       if File.directory?(input)
+        puts "  #{input.inspect} → App bundle"
         ShippedSecrets.scan_app(input, trufflehog: trufflehog)
       else
-        ShippedSecrets.scan_archive(input, trufflehog: trufflehog)
+        ShippedSecrets.scan_archive(input, trufflehog: trufflehog) do |root|
+          puts "  #{input.inspect} → #{root.inspect}"
+        end
       end
     end
   end

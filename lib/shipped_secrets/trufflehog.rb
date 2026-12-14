@@ -32,17 +32,21 @@ module ShippedSecrets
     errors = scan_errors(stderr)
     return if errors.empty? && status.success?
 
+    names = shipped_names(errors, root, sources)
+    message = 'TruffleHog could not scan everything'
+    message += " in #{names.join(', ')}" unless names.empty?
+    message += " (#{status})" unless status.success?
+    raise message
+  end
+
+  def shipped_names(errors, root, sources)
     paths = errors.filter_map do |entry|
       path = entry['path']
       sources.fetch(path, path)
     end
-    message = 'TruffleHog could not scan everything'
-    unless paths.empty?
-      names = (shipped_files(root) & paths).map { |file| file.delete_prefix("#{root}/").inspect }
-      message += " in #{names.join(', ')}" unless names.empty?
-    end
-    message += " (#{status})" unless status.success?
-    raise message
+    return [] if paths.empty?
+
+    (shipped_files(root) & paths).map { |file| file.delete_prefix("#{root}/").inspect }
   end
 
   # In 3.99.7 some skipped archive chunks are logged only at verbosity 2, even with --fail-on-scan-errors.
