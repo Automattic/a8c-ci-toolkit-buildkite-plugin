@@ -270,6 +270,7 @@ context 'scan_shipped_secrets with TruffleHog' do
     output, status = scan(archive, baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(0), output
+    expect(output).to include(%(#{archive.inspect} → "Payload/"))
     expect(output).to include('0 approved finding(s), 0 not in the baseline.')
   end
 
@@ -391,6 +392,23 @@ context 'scan_shipped_secrets with TruffleHog' do
       expect(output).to include('1 not in the baseline')
       expect(output).to match(%r{  demo\.app/demo$})
     end
+  end
+
+  it 'shows the selected directory for every input, including renamed and repeated archives' do
+    File.rename(fake_archive(dir), File.join(dir, 'archive.ipa'))
+    File.rename(fake_ipa(dir), File.join(dir, 'export.zip'))
+    fake_app(dir, 'Demo App.app')
+    output, status = scan('archive.ipa', 'export.zip', 'Demo App.app', 'archive.ipa', baseline: empty_baseline(dir), chdir: dir)
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include(<<~LOG)
+      --- :lock: Scanning for shipped credentials
+        "archive.ipa" → "demo.xcarchive/Products/"
+        "export.zip" → "Payload/"
+        "Demo App.app" → App bundle
+        "archive.ipa" → "demo.xcarchive/Products/"
+      0 approved finding(s), 4 not in the baseline.
+    LOG
   end
 
   it 'scans every input' do

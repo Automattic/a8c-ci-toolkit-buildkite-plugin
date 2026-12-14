@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-_None._
+- `scan_shipped_secrets` shows each input path and the directory it scans inside each archive. [#281]
 
 ### Internal Changes
 
