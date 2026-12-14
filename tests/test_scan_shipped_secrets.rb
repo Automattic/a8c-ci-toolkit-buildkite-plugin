@@ -389,6 +389,18 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(status.exitstatus).to eq(0), output
   end
 
+  it 'runs a TruffleHog whose UTF-16 decoder still drops line breaks' do
+    write(dir, 'Localizable.strings', "\"title\" = \"Demo\";\n#{ShippedSecretsFixtures::FAKE_HEX_KEY}\n\"done\" = \"OK\";\n".encode('UTF-16LE').b)
+    stdout, status = Open3.capture2('trufflehog', 'filesystem', dir, '--config', ShippedSecrets::DETECTORS,
+                                    '--no-verification', '--no-update', '--json', err: File::NULL)
+    decoders = stdout.each_line.map { |line| JSON.parse(line)['DecoderName'] }
+
+    expect(status).to be_success
+    expect(decoders).not_to include('UTF16'),
+                            'TruffleHog keeps line breaks in UTF-16 now (trufflesecurity/trufflehog#5611). ' \
+                            'ShippedSecrets.utf16_line_match? would hide real keys in UTF-16 text: decide whether to keep it.'
+  end
+
   it 'fails on a URL with credentials before its host, without printing them' do
     url = "https://#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com/42"
     app = File.join(dir, 'demo.app')

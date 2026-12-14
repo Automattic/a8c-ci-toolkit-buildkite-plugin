@@ -104,8 +104,8 @@ module ShippedSecrets
     result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
   end
 
-  # TruffleHog's UTF-16 decoder drops newlines (trufflesecurity/trufflehog#5611), so ^…$ spans its whole output.
-  # From binary data that can be printable bytes scattered between zero bytes, such as Assets.car's block index.
+  # Revisit once TruffleHog's UTF-16 decoder keeps newlines (trufflesecurity/trufflehog#5611); a test fails when it does.
+  # Until then ^…$ spans the decoder's whole output, which in binary files can be scattered bytes, such as Assets.car's block index.
   def utf16_line_match?(result)
     result['DecoderName'] == 'UTF16' && LINE_ANCHORED_DETECTORS.include?(detector_name(result))
   end
