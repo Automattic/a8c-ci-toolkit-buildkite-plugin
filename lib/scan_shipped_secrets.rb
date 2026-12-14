@@ -1,12 +1,7 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-#
-# Usage:
-#   scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg|APP.apk|APP.aab...
-#
 # Exit codes: 0 nothing new, 1 unapproved findings, 2 the scan could not run.
-#
 require 'optparse'
 require_relative 'shipped_secrets/baseline'
 require_relative 'shipped_secrets/scanner'
@@ -23,10 +18,11 @@ def with_trufflehog(executable)
   end
 end
 
+inputs = 'ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg|APP.apk|APP.aab'
 options = {}
 
 parser = OptionParser.new do |opts|
-  opts.banner = 'Usage: scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg|APP.apk|APP.aab...'
+  opts.banner = "Usage: scan_shipped_secrets --baseline PATH [--trufflehog PATH] #{inputs}..."
   opts.on('--baseline PATH', 'The findings approved to ship') { |value| options[:baseline] = value }
   opts.on('--trufflehog PATH', 'TruffleHog executable') { |value| options[:trufflehog] = value }
 end
@@ -34,7 +30,7 @@ end
 begin
   parser.parse!
   raise OptionParser::MissingArgument, '--baseline' unless options[:baseline]
-  raise OptionParser::MissingArgument, 'ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg|APP.apk|APP.aab' if ARGV.empty?
+  raise OptionParser::MissingArgument, inputs if ARGV.empty?
 
   baseline = ShippedSecrets.load_baseline(options[:baseline])
   ARGV.each { |input| ShippedSecrets.validate_input(input) }

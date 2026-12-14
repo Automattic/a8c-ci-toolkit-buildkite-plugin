@@ -10,21 +10,31 @@ module ShippedSecrets
   class AndroidPackage
     class Error < StandardError; end
 
-    Entry = Struct.new(:path, :relative, :manifest, :target, :size, :crc, keyword_init: true)
+    Entry = Data.define(:path, :relative, :manifest, :target, :size, :crc)
 
     # Info-ZIP also accepts options from the environment, including case-insensitive matching.
-    ZIP_ENV = { 'LC_ALL' => 'C', 'ZIP' => nil, 'ZIPOPT' => nil, 'UNZIP' => nil, 'UNZIPOPT' => nil, 'ZIPINFO' => nil, 'ZIPINFOOPT' => nil }.freeze
+    ZIP_ENV = {
+      'LC_ALL' => 'C', 'ZIP' => nil, 'ZIPOPT' => nil, 'UNZIP' => nil,
+      'UNZIPOPT' => nil, 'ZIPINFO' => nil, 'ZIPINFOOPT' => nil
+    }.freeze
 
     def self.find_aapt2
       sdk = [ENV['ANDROID_HOME'], ENV['ANDROID_SDK_ROOT']].find { |path| path && !path.empty? }
       if sdk
-        tools = Dir.glob('*/aapt2', base: File.join(sdk, 'build-tools'))
-        stable = tools.select { |tool| tool.match?(%r{\A\d+(?:\.\d+)*/aapt2\z}) && File.executable?(File.join(sdk, 'build-tools', tool)) }
-        latest = stable.max_by { |tool| File.dirname(tool).split('.').map(&:to_i) }
-        return File.join(sdk, 'build-tools', latest) if latest
+        base = File.join(sdk, 'build-tools')
+        versions = Dir.glob('*/aapt2', base: base).filter_map do |tool|
+          version = File.dirname(tool)
+          version if version.match?(/\A\d+(?:\.\d+)*\z/) && File.executable?(File.join(base, tool))
+        end
+        latest = versions.max_by { |version| version.split('.').map(&:to_i) }
+        return File.join(base, latest, 'aapt2') if latest
       end
 
-      ENV.fetch('PATH').split(File::PATH_SEPARATOR).map { |dir| File.join(dir, 'aapt2') }.find { |path| File.file?(path) && File.executable?(path) }
+      ENV.fetch('PATH').split(File::PATH_SEPARATOR).each do |dir|
+        tool = File.join(dir, 'aapt2')
+        return tool if File.file?(tool) && File.executable?(tool)
+      end
+      nil
     end
 
     def initialize(path, root)
@@ -39,32 +49,20 @@ module ShippedSecrets
       Dir.mkdir(@scratch)
       # A literal archive operand avoids Info-ZIP's own wildcard expansion.
       FileUtils.copy_file(@path, File.join(@scratch, 'input.zip'))
-      members = archive_members
-      files = members.keys.to_set
-      required = @bundle ? %w[BundleConfig.pb base/manifest/AndroidManifest.xml] : %w[AndroidManifest.xml]
-      raise Error, 'Missing Android package manifest or bundle configuration' unless required.all? { |name| files.include?(name) }
-
+      entries = shipped_entries
       @aapt2 = self.class.find_aapt2 || raise(Error, 'Android resource scans require aapt2 on PATH or in Android SDK build-tools')
-      excluded = Set.new
-      entries = members.each_with_index.filter_map do |(path, (selector, size, crc)), index|
-        entry = shipped_entry(index, path, files)
-        if entry
-          entry.size = size
-          entry.crc = crc
-        else
-          excluded << exclusion_pattern(path, selector)
-        end
-        entry
-      end
-      extract(entries, excluded)
-      tables, others = entries.partition { |entry| entry.relative == (@bundle ? 'resources.pb' : 'resources.arsc') }
+      table_name = @bundle ? 'resources.pb' : 'resources.arsc'
+      tables, others = entries.partition { |entry| entry.relative == table_name }
+      extract(entries, include_tables: tables.any?)
+
+      # Resource tables identify compiled XML files even when AAPT2 shortened their paths.
       by_path = entries.to_h { |entry| [entry.path, entry.target] }
       tables.each do |entry|
         dump_resource(entry, %w[resources], { 'AndroidManifest.xml' => by_path.fetch(entry.manifest), entry.relative => entry.target })
         record_compiled_xml(entry.target, entry.path.split('/').first) if @bundle
       end
       others.each { |entry| prepare_entry(entry) }
-      entries.to_h { |entry| [entry.target.delete_prefix("#{@root}/"), entry.path] }
+      by_path.invert
     rescue Error
       raise
     rescue StandardError
@@ -75,8 +73,7 @@ module ShippedSecrets
     private
 
     def archive_members
-      # zip lists the stored spelling. unzip may translate it to the host character set,
-      # so use unzip's spelling to select the member and zip's spelling to report it.
+      # Use zip for the stored spelling. unzip may translate names to the host character set.
       listing = list('zip', '-sf', '-UN=No').split("\n")
       count = listing.pop.to_s[/\ATotal (\d+) entr(?:y|ies) \(/, 1]
       raise Error, 'Could not list Android package' unless listing.shift == 'Archive contains:' && count && listing.size == count.to_i
@@ -88,8 +85,8 @@ module ShippedSecrets
       files = {}
       seen = Set.new
       rows.each_with_index do |row, index|
-        # Uncompressed size, timestamp, CRC-32, and the name accepted by unzip.
-        fields = /\A\s*(\d+)\s+.*?\s\d{2}:\d{2} ([[:xdigit:]]{8})  (.*)\z/n.match(row)
+        # Uncompressed size and CRC-32, in central-directory order.
+        fields = /\A\s*(\d+)\s+.*?\s\d{2}:\d{2} ([[:xdigit:]]{8})  /n.match(row)
         stored = listing[index]
         raise Error, 'Could not read Android package directory' unless fields && stored.start_with?('  ')
 
@@ -103,7 +100,7 @@ module ShippedSecrets
           raise Error, 'Invalid Android package directory' unless path.end_with?('/') && size.zero?
           next
         end
-        files[path] = [fields[3], size, fields[2].hex]
+        files[path] = [size, fields[2].hex]
       end
       files
     end
@@ -120,19 +117,17 @@ module ShippedSecrets
       raise Error, "Android scans require #{command} on PATH"
     end
 
-    def exclusion_pattern(path, selector)
-      # Use one pattern for each metadata directory, even if it contains thousands of files.
-      directory, relative = path.split('/', 2)
-      return "#{directory}/*" if relative && %w[BUNDLE-METADATA META-INF].include?(directory)
-
-      selector.gsub(/[\\*?\[\]]/n) { |char| "\\#{char}" }.sub(/\A-/n, '[-]')
-    end
-
     # unzip -p emits members in central-directory order. Check each boundary and
     # checksum before using that member's name, even when two members have the same size.
-    def extract(entries, excluded)
+    def extract(entries, include_tables:)
       args = ['unzip', '-p', '-P', '', 'input.zip']
-      args.concat(['-x', *excluded]) unless excluded.empty?
+      if @bundle
+        # Select module subdirectories and their resource tables without passing
+        # any archive-supplied names as patterns. An unmatched include exits 11.
+        args << '*/*/*'
+        args << '*/resources.pb' if include_tables
+        args.concat(%w[-x BUNDLE-METADATA/* META-INF/*])
+      end
       Open3.popen2(ZIP_ENV, *args, chdir: @scratch, err: File::NULL) do |stdin, stream, process|
         stdin.close
         stream.binmode
@@ -155,19 +150,26 @@ module ShippedSecrets
       end
     end
 
-    def shipped_entry(index, path, files)
-      mod, relative = path.split('/', 2) if @bundle
-      return if @bundle && (relative.nil? || %w[BUNDLE-METADATA META-INF].include?(mod))
-      raise Error, 'Invalid Android package entry path' if path.include?("\\") || path.include?("\0") || path.split('/', -1).intersect?(['', '.', '..'])
+    def shipped_entries
+      files = archive_members
+      required = @bundle ? %w[BundleConfig.pb base/manifest/AndroidManifest.xml] : %w[AndroidManifest.xml]
+      raise Error, 'Missing Android package manifest or bundle configuration' unless required.all? { |name| files.key?(name) }
 
-      manifest = @bundle ? "#{mod}/manifest/AndroidManifest.xml" : 'AndroidManifest.xml'
-      raise Error, 'Missing Android module manifest' unless files.include?(manifest)
-      return if @bundle && relative != 'resources.pb' && !relative.include?('/') # Play module descriptor.
+      files.each_with_index.filter_map do |(path, (size, crc)), index|
+        mod, relative = @bundle ? path.split('/', 2) : [nil, path]
+        next if relative.nil? || %w[BUNDLE-METADATA META-INF].include?(mod)
+        raise Error, 'Invalid Android package entry path' if path.include?("\\") || path.split('/', -1).intersect?(['', '.', '..'])
 
-      # Separate basenames so case-sensitive Android files stay distinct on macOS.
-      directory = File.join(@root, index.to_s)
-      Dir.mkdir(directory)
-      Entry.new(path: path, relative: relative || path, manifest: manifest, target: File.join(directory, File.basename(path)))
+        manifest = @bundle ? "#{mod}/manifest/AndroidManifest.xml" : 'AndroidManifest.xml'
+        raise Error, 'Missing Android module manifest' unless files.key?(manifest)
+        next if @bundle && relative != 'resources.pb' && !relative.include?('/') # Play module descriptor.
+
+        # Separate basenames so case-sensitive Android files stay distinct on macOS.
+        directory = File.join(@root, index.to_s)
+        Dir.mkdir(directory)
+        target = File.join(directory, File.basename(path))
+        Entry.new(path: path, relative: relative, manifest: manifest, target: target, size: size, crc: crc)
+      end
     end
 
     def prepare_entry(entry)

@@ -7,12 +7,15 @@ require 'open3'
 module ShippedSecrets
   module_function
 
-  def shipped_path(file, root, originals)
-    relative = file.delete_prefix("#{root}/")
-    originals.fetch(relative, relative)
+  # Linux unzip can write non-UTF-8 filenames. TruffleHog 3.99.7 reports each
+  # run of invalid bytes as one ❗. NUL is a safe temporary marker in a path.
+  def trufflehog_path(file)
+    return file if file.valid_encoding?
+
+    file.scrub("\0").gsub(/\0+/, '❗')
   end
 
-  def run_trufflehog(trufflehog, root, dumps_dir, exclude:, sources:, originals:)
+  def run_trufflehog(trufflehog, root, dumps_dir, exclude:, paths:)
     command = [
       trufflehog, 'filesystem', root, dumps_dir,
       '--config', DETECTORS,
@@ -22,7 +25,7 @@ module ShippedSecrets
       '--log-level=2', '--no-verification', '--no-ignore-tag', '--no-update', '--json', '--fail-on-scan-errors'
     ]
     stdout, stderr, status = Open3.capture3(*command)
-    check_scan_status(stderr, status, root, sources, originals)
+    check_scan_status(stderr, status, paths)
 
     results = stdout.each_line.map do |line|
       parsed = JSON.parse(line)
@@ -49,25 +52,15 @@ module ShippedSecrets
   end
 
   # Messages and error details can quote input bytes. Display only paths matched to shipped files.
-  def check_scan_status(stderr, status, root, sources, originals)
+  def check_scan_status(stderr, status, paths)
     errors = scan_errors(stderr)
     return if errors.empty? && status.success?
 
-    names = shipped_names(errors, root, sources, originals)
+    names = errors.filter_map { |entry| paths[entry['path']] }.uniq.sort
     message = 'TruffleHog could not scan everything'
-    message += " in #{names.join(', ')}" unless names.empty?
+    message += " in #{names.map(&:inspect).join(', ')}" unless names.empty?
     message += " (#{status})" unless status.success?
     raise message
-  end
-
-  def shipped_names(errors, root, sources, originals)
-    paths = errors.filter_map do |entry|
-      path = entry['path']
-      sources.fetch(path, path)
-    end
-    return [] if paths.empty?
-
-    (shipped_files(root) & paths).map { |file| shipped_path(file, root, originals).inspect }
   end
 
   # In 3.99.7 some skipped archive chunks are logged only at verbosity 2, even with --fail-on-scan-errors.
