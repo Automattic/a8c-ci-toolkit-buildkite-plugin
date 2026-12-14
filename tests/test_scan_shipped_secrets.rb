@@ -1182,3 +1182,64 @@ context 'scan_shipped_secrets with TruffleHog' do
     end
   end
 end
+
+context 'scan_shipped_secrets on Android' do
+  include ShippedSecretsFixtures
+
+  let(:dir) { Dir.mktmpdir }
+  after { FileUtils.remove_entry(dir) }
+
+  it 'rejects a zip renamed to look like an Android package' do
+    %w[apk aab].each do |ext|
+      package = write_zip(File.join(dir, "bad.#{ext}"), { 'other' => 'content' })
+      output, status = scan(package, baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include('Missing Android package manifest')
+    end
+  end
+
+  it 'reports the shipped path when a compiled resource cannot be decoded, keeping tool diagnostics private' do
+    aapt2 = write(dir, 'aapt2', "#!/bin/sh\necho raw-resource-content >&2\nexit 1\n")
+    File.chmod(0o755, aapt2)
+    package = write_zip(File.join(dir, 'bad.apk'), { 'AndroidManifest.xml' => 'raw-resource-content' })
+    env = { 'PATH' => "#{dir}:#{ENV.fetch('PATH')}", 'ANDROID_HOME' => nil, 'ANDROID_SDK_ROOT' => nil }
+    output, status = Open3.capture2e(env, ShippedSecretsFixtures::BIN, '--trufflehog', 'trufflehog', '--baseline', empty_baseline(dir), package)
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('AndroidManifest.xml')
+    expect(output).not_to include('raw-resource-content')
+  end
+
+  %w[apk aab].each do |ext|
+    it "finds credentials in DEX, resources, XML, assets and native code in an #{ext.upcase}" do
+      skip 'trufflehog is not installed' unless trufflehog_available?
+      fixture = File.join(__dir__, 'scan_shipped_secrets/android_fixture.py')
+      _, status = Open3.capture2('python3', '-I', fixture, dir, ext, ShippedSecretsFixtures::FAKE_TOKEN)
+      skip 'aapt2 is not installed' if status.exitstatus == 77 && !ENV['ANDROID_SCANNER_REQUIRED']
+      expect(status).to be_success
+
+      digest = ShippedSecrets.digest(ShippedSecretsFixtures::FAKE_TOKEN)
+      prefix = ext == 'aab' ? 'feature/' : ''
+      paths = ['assets/settings.txt', 'assets/Settings.txt', 'lib/arm64-v8a/libdemo.so',
+               ext == 'aab' ? 'resources.pb' : 'resources.arsc']
+      dex = ext == 'aab' ? 'feature/dex/classes2.dex' : 'classes2.dex'
+      stripe_digest = ShippedSecrets.digest("sk_live_#{ShippedSecretsFixtures::FAKE_TOKEN[0, 24]}")
+      package = File.join(dir, "demo.#{ext}")
+      output, status = scan(package, baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(1), output
+      paths.each { |path| expect(output).to include("ZendeskShapedToken  #{digest}  #{prefix}#{path}") }
+      expect(output).to include("Stripe  #{stripe_digest}  #{dex}")
+      expect(output).not_to include("ZendeskShapedToken  #{digest}  #{dex}")
+      xml_path = ext == 'aab' ? %r{feature/res/[^/]+\.xml$} : %r{res/xml/test\.xml$}
+      expect(output).to match(xml_path)
+      expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN, 'BUNDLE-METADATA')
+
+      entries = [['ZendeskShapedToken', digest], ['Stripe', stripe_digest]].map do |detector, approved_digest|
+        { 'detector' => detector, 'digest' => approved_digest, 'reason' => 'Synthetic fixture.' }
+      end
+      baseline = write(dir, 'approved.yml', entries.to_yaml)
+      output, status = scan(package, baseline: baseline)
+      expect(status.exitstatus).to eq(0), output
+      expect(output).to include('6 approved finding(s), 0 not in the baseline.')
+    end
+  end
+end

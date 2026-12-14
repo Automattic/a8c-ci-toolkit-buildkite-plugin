@@ -71,6 +71,14 @@ Only the commands whose dependencies the image provides will work, of course —
 
 `scan_shipped_secrets` reports the detector, a 16-character SHA-256 prefix, and the path in the shipped app. An exit of 2 means the scan was incomplete. A baseline entry cannot clear it. For example, a password-protected resource must be made scannable, replaced, or removed from the shipped app.
 
+On Android, pass the release APK or AAB directly. The scanner reads DEX strings, uses Android SDK Build Tools’ `aapt2` to decode compiled manifests and resources, and checks assets and native libraries. For bundles it scans the modules, including dynamic features and asset packs. The scan excludes store-only files such as ProGuard mappings under `BUNDLE-METADATA/`.
+
+DEX scanning reads literals and printable byte sequences. A detector that needs a nearby keyword can miss a value when the compiler stores the two far apart. The prototype supports DEX versions 035 and 037–040. It reports an incomplete scan for other versions. Assets go through the same TruffleHog filesystem scan as on Apple.
+
+```sh
+scan_shipped_secrets --baseline .buildkite/shipped-secrets-baseline.yml app-release.apk app-release.aab
+```
+
 To investigate a finding, start with the reported path in your own build and trace the resource or build setting back to its source. For a single-part string in a plist, hash a candidate field locally. This example reads the file directly and prints only the digest. Substitute your file path and field name, then compare the result with the finding.
 
 ```sh

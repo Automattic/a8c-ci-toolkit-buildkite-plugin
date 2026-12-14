@@ -265,3 +265,13 @@ steps:
         notify:
           - github_commit_status:
               context: "scan_shipped_secrets Tests: macOS"
+
+      - label: ":android: Scanner specs with Android SDK Build Tools"
+        command: tests/scan_shipped_secrets/test_on_agent.sh
+        env:
+          ANDROID_SCANNER_REQUIRED: "1"
+        agents:
+          queue: android
+        notify:
+          - github_commit_status:
+              context: "scan_shipped_secrets Tests: Android"
