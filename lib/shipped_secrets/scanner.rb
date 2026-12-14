@@ -12,6 +12,7 @@ require_relative 'trufflehog'
 # Finds credentials in what an .xcarchive, an .ipa or a built .app ships, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
   DETECTORS = File.join(__dir__, 'detectors.yml')
+  LINE_ANCHORED_DETECTORS = %w[BareHexKey URLWithCredentials].freeze
 
   Finding = Struct.new(:detector, :digest, :path, keyword_init: true) do
     def to_s
@@ -82,7 +83,7 @@ module ShippedSecrets
     File.write(exclude, sources.values.uniq.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
-    results.map do |result|
+    results.reject { |result| utf16_line_match?(result) }.map do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
       origin = sources.fetch(file, file)
       Finding.new(
@@ -101,5 +102,11 @@ module ShippedSecrets
 
   def detector_name(result)
     result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
+  end
+
+  # TruffleHog's UTF-16 decoder drops newlines (trufflesecurity/trufflehog#5611), so ^…$ spans its whole output.
+  # From binary data that can be printable bytes scattered between zero bytes, such as Assets.car's block index.
+  def utf16_line_match?(result)
+    result['DecoderName'] == 'UTF16' && LINE_ANCHORED_DETECTORS.include?(detector_name(result))
   end
 end

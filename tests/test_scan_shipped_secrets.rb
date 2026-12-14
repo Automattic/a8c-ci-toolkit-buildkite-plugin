@@ -378,6 +378,17 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(status.exitstatus).to eq(0), output
   end
 
+  it 'ignores hex that the UTF-16 decoder assembles from scattered bytes' do
+    app = File.join(dir, 'demo.app')
+    # Shaped like the block index at the end of a compiled asset catalog: big-endian offsets and lengths.
+    index = Array.new(40) { |i| [0x000af5e0 + (0x40 * i), 0x38].pack('N2') }.join
+    write(app, 'Assets.car', index)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(0), output
+  end
+
   it 'fails on a URL with credentials before its host, without printing them' do
     url = "https://#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com/42"
     app = File.join(dir, 'demo.app')
