@@ -32,6 +32,13 @@ context 'scan_shipped_secrets building blocks' do
     expect(ShippedSecrets.binary_format(write(dir, 'empty', ''))).to be_nil
   end
 
+  it 'retains an engine finding when a packaged resource cannot be confirmed' do
+    path = write(dir, 'resource.zip', "PK\x03\x04truncated")
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+
+    expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
   it 'keeps standalone three-character detector keywords in a strings dump' do
     binary = write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}ab\0box\0mux\0zendesk\0\x01\x02#{ShippedSecretsFixtures::FAKE_TOKEN}\0")
     dump = File.join(dir, 'dump.txt')
@@ -466,7 +473,12 @@ context 'scan_shipped_secrets with TruffleHog' do
     app = File.join(dir, 'demo.app')
     write(app, 'labels.txt', labels.join("\n"))
     checksums = Array.new(2000) { |index| Digest::SHA512.hexdigest("public checksum #{index}") }
-    write_zip(File.join(app, 'Labels.zip'), { 'labels.txt' => labels.join("\n"), 'SHA512SUMS' => checksums.join("\n") })
+    pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZQAAAABJRU5ErkJggg=='.unpack1('m0')
+    write_zip(File.join(app, 'Labels.zip'), {
+                'pixel.png' => pixel,
+                'labels.txt' => ["#{'x' * 511}é", *labels].join("\n"),
+                'SHA512SUMS' => checksums.join("\n")
+              })
 
     output, status = scan(app, baseline: empty_baseline(dir))
 

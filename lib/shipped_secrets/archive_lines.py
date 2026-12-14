@@ -1,6 +1,7 @@
 """Confirm candidate lines at the edge of a TruffleHog chunk in packaged resources."""
 
 import bz2
+import codecs
 import gzip
 import json
 import lzma
@@ -8,10 +9,22 @@ import signal
 import sys
 import tarfile
 import zipfile
+import zlib
 
 
-class UnknownFormat(Exception):
+class CannotConfirm(Exception):
     pass
+
+
+def timed_out(_signal, _frame):
+    raise CannotConfirm
+
+
+# The engine reads ordinary binaries as bytes or skips them. Unlike an unknown
+# container, an image, font or executable cannot hide an engine-expanded member.
+RAW_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
+                  b"\x7fELF", b"\xfe\xed\xfa", b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe",
+                  b"\xca\xfe\xba\xbe", b"OTTO", b"wOFF", b"wOF2")
 
 
 def confirmed_lines(path, candidates):
@@ -26,11 +39,14 @@ def confirmed_lines(path, candidates):
         if len(found) == len(wanted):
             return
         if depth > 5:
-            raise ValueError("archive depth")
+            raise CannotConfirm
         header = stream.read(512)
         stream.seek(0)
         if header.startswith(b"PK\x03\x04"):
             with zipfile.ZipFile(stream) as archive:
+                # The APK handler can return strings from decompiled resources.
+                if "AndroidManifest.xml" in archive.namelist():
+                    raise CannotConfirm
                 for entry in archive.infolist():
                     if not entry.is_dir():
                         with archive.open(entry) as member:
@@ -45,15 +61,16 @@ def confirmed_lines(path, candidates):
                     if entry.isfile():
                         with archive.extractfile(entry) as member:
                             visit(member, depth + 1)
-        elif depth == 0 or b"\x00" in header:
-            raise UnknownFormat
+        elif depth == 0:
+            raise CannotConfirm
         else:
-            # An opaque member can contain another format that only the engine
-            # expands. Keep its findings when we cannot inspect the same text.
-            try:
-                header.decode("utf-8")
-            except UnicodeDecodeError:
-                raise UnknownFormat from None
+            if not header.startswith(RAW_SIGNATURES):
+                if b"\x00" in header:
+                    raise CannotConfirm
+                # A UTF-8 header can end partway through a character.
+                codecs.getincrementaldecoder("utf-8")().decode(header)
+            if header.startswith(codecs.BOM_UTF8):
+                stream.read(len(codecs.BOM_UTF8))
             # The limit bounds memory on newline-free data. Never match a continuation.
             start = True
             while len(found) < len(wanted):
@@ -62,7 +79,7 @@ def confirmed_lines(path, candidates):
                     break
                 remaining -= len(part)
                 if remaining < 0:
-                    raise ValueError("archive size")
+                    raise CannotConfirm
                 line = part.rstrip(b"\n")
                 if part.endswith(b"\n") and line.endswith(b"\r"):
                     line = line[:-1]
@@ -76,12 +93,16 @@ def confirmed_lines(path, candidates):
 
 
 results = {}
+signal.signal(signal.SIGALRM, timed_out)
 for path, values in json.load(sys.stdin).items():
     try:
         signal.alarm(60)
         results[path] = confirmed_lines(path, values)
-    except (UnknownFormat, NotImplementedError):
-        results[path] = None  # The engine owns decoding for this format.
+    except (CannotConfirm, UnicodeDecodeError, RuntimeError, EOFError, OSError,
+            zipfile.BadZipFile, tarfile.TarError, lzma.LZMAError, zlib.error):
+        # Confirmation is optional. TruffleHog already reported its own scan
+        # errors; retain its findings if this reader cannot verify the archive.
+        results[path] = None
     except Exception:
         sys.exit(1)  # Decoder exceptions can contain input bytes.
     finally:
