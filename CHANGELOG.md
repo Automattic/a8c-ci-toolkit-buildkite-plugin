@@ -54,6 +54,8 @@ _None._
 
 ### New Features
 
+- Add `buildkite-pipeline-upload` command. [#284]
+- `notify_skipped_steps` accepts the options of `buildkite-agent pipeline upload`, for its dry run. [#284]
 - A `scan_shipped_secrets` baseline entry can approve every finding of a detector in files matching a `path` glob, with optional `except` digests, instead of a single `digest`. The scanner compares digests case-insensitively and rejects unknown baseline fields. [#283]
 - On macOS, `scan_shipped_secrets` accepts a `.pkg` installer containing an app and scans every component it would install. [#282]
 - `scan_shipped_secrets` detects standalone hex values of 32 to 64 characters with at least eight distinct digits (ignoring case), and HTTP(S) URLs with credentials before the host, such as a Sentry DSN. [#279]
