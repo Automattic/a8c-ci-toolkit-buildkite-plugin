@@ -162,7 +162,7 @@ context 'scan_shipped_secrets building blocks' do
       ShippedSecrets.load_baseline(write(dir, 'baseline.yml', <<~YAML))
         - detector: BareHexKey
           path: "**/DOCore.framework/RestrictedEntryIDs.plist"
-          except: ["#{excepted}"]
+          except: ["#{excepted.capitalize}"]
           reason: Entry IDs.
       YAML
     end
@@ -271,6 +271,21 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
 
     expect(status.exitstatus).to eq(2), output
     expect(output).to include("Baseline entry 1 in #{baseline}")
+    expect(output).not_to include('private-test-data')
+  end
+
+  it 'rejects a misspelled except field without printing the entry' do
+    baseline = write(dir, 'baseline.yml', <<~YAML)
+      - detector: BareHexKey
+        path: "**/IDs.txt"
+        excpet: ["aaaaaaaaaaaaaaaa"]
+        reason: private-test-data
+    YAML
+
+    output, status = scan(fake_app(dir, 'demo.app'), baseline: baseline, trufflehog: stub_trufflehog(dir, ''))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Baseline entry 1', 'unknown field')
     expect(output).not_to include('private-test-data')
   end
 
@@ -491,7 +506,7 @@ context 'scan_shipped_secrets with TruffleHog' do
     baseline = write(dir, 'baseline.yml', <<~YAML)
       - detector: BareHexKey
         path: "**/DOCore.framework/RestrictedEntryIDs.txt"
-        except: ["#{ShippedSecrets.digest(key)}"]
+        except: ["#{ShippedSecrets.digest(key).upcase}"]
         reason: Entry IDs.
     YAML
 
@@ -783,10 +798,10 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
   end
 
-  it 'passes when the token is in the baseline' do
+  it 'passes when the token digest is uppercase in the baseline' do
     baseline = write(dir, 'baseline.yml', <<~YAML)
       - detector: ZendeskShapedToken
-        digest: #{token_digest}
+        digest: "#{token_digest.upcase}"
         reason: Test fixture.
     YAML
 

@@ -32,21 +32,25 @@ module ShippedSecrets
     raise ArgumentError, "Invalid YAML in baseline #{path}"
   end
 
-  # An entry approves either one value anywhere (`digest`) or every finding of its detector in matching files (`path`).
-  def baseline_rule(entry, location)
+  def validate_baseline_fields(entry, location)
     raise ArgumentError, "#{location} must be a mapping" unless entry.is_a?(Hash)
+
+    allowed = %w[detector reason digest path except]
+    raise ArgumentError, "#{location} contains an unknown field. Allowed fields are #{allowed.join(', ')}" unless (entry.keys - allowed).empty?
 
     missing = %w[detector reason].select { |key| entry[key].to_s.strip.empty? }
     raise ArgumentError, "#{location} is missing #{missing.join(', ')}" unless missing.empty?
     raise ArgumentError, "#{location} needs either a digest or a path, not both" unless entry.key?('digest') ^ entry.key?('path')
+  end
 
-    if entry.key?('digest')
-      raise ArgumentError, "#{location}: except only applies to a path entry" if entry.key?('except')
+  # An entry approves either one value anywhere (`digest`) or every finding of its detector in matching files (`path`).
+  def baseline_rule(entry, location)
+    validate_baseline_fields(entry, location)
+    return path_rule(entry, location) if entry.key?('path')
 
-      return [entry['detector'], valid_digest(entry['digest'], location)]
-    end
+    raise ArgumentError, "#{location}: except only applies to a path entry" if entry.key?('except')
 
-    path_rule(entry, location)
+    [entry['detector'], valid_digest(entry['digest'], location)]
   end
 
   def path_rule(entry, location)
@@ -60,7 +64,7 @@ module ShippedSecrets
   end
 
   def valid_digest(digest, location)
-    return digest if digest.is_a?(String) && digest.match?(DIGEST_PATTERN)
+    return digest.downcase if digest.is_a?(String) && digest.match?(DIGEST_PATTERN)
 
     raise ArgumentError, "#{location}: digest must be 16 hex characters, quoted if all digits"
   end
