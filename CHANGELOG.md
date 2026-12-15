@@ -38,7 +38,7 @@ _None._
 
 ### New Features
 
-_None._
+- Add `buildkite-pipeline-upload` command. [#284]
 
 ### Bug Fixes
 
