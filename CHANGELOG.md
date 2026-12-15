@@ -38,9 +38,25 @@ _None._
 
 ### New Features
 
+_None._
+
+### Bug Fixes
+
+_None._
+
+### Internal Changes
+
+_None._
+
+## 8.3.0
+
+**Upgrading from 8.2.0?** The new `scan_shipped_secrets` checks can flag builds that previously passed. Rescan a representative release against your existing baseline and review any new findings before changing approvals.
+
+### New Features
+
 - A `scan_shipped_secrets` baseline entry can approve every finding of a detector in files matching a `path` glob, with optional `except` digests, instead of a single `digest`. The scanner compares digests case-insensitively and rejects unknown baseline fields. [#283]
-- `scan_shipped_secrets` accepts a macOS `.pkg` installer and scans every component it would install. [#282]
-- `scan_shipped_secrets` now also detects standalone 32- to 64-character hex values and HTTP(S) URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings. [#279]
+- On macOS, `scan_shipped_secrets` accepts a `.pkg` installer containing an app and scans every component it would install. [#282]
+- `scan_shipped_secrets` detects standalone hex values of 32 to 64 characters with at least eight distinct digits (ignoring case), and HTTP(S) URLs with credentials before the host, such as a Sentry DSN. [#279]
 
 ### Bug Fixes
 
@@ -49,7 +65,7 @@ _None._
 
 ### Internal Changes
 
-_None._
+- `make rubocop` checks all Ruby files without applying automatic fixes. [#278]
 
 ## 8.2.0
 
