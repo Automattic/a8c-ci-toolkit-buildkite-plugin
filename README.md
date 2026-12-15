@@ -78,12 +78,15 @@ python3 - path/to/GoogleService-Info.plist API_KEY <<'PYTHON'
 import hashlib, plistlib, sys
 
 with open(sys.argv[1], "rb") as source:
-    value = plistlib.load(source)[sys.argv[2]]
+    fmt = plistlib.FMT_BINARY if source.peek(8).startswith(b"bplist00") else plistlib.FMT_XML
+    value = plistlib.load(source, fmt=fmt)[sys.argv[2]]
 print(hashlib.sha256(value.encode("utf-8")).hexdigest()[:16])
 PYTHON
 ```
 
 For multi-part detectors the digest uses TruffleHog’s combined `RawV2` value when available. Hashing a client ID alone will give a different result. If the origin is uncertain, replace the candidate in a local build with a synthetic value and rescan the artifact to confirm which finding changes. Keep raw values out of CI logs, PRs, and baselines.
+
+The toolkit checks complete text lines and strings extracted from Mach-O files and property lists. `BareHexKey` matches 32 to 64 hex characters with at least eight distinct digits, ignoring case. This filters out padding but can also miss keys with fewer distinct digits. A match can be a build hash or record ID. A `URLWithCredentials` digest covers the entire HTTP(S) URL, including its path. TruffleHog also inspects nested archives and encoded content. Values available only through those decoders are subject to the engine’s chunk boundaries.
 
 The Zendesk-shaped detector is a heuristic. A finding can be a symbol or a build identifier. Approve an exact detector and digest only after identifying the value and recording why it is safe to ship. When upgrading the toolkit or TruffleHog, rescan representative release artifacts against the existing baseline and review changes before updating approvals.
 

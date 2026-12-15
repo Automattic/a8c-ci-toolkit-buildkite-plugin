@@ -38,10 +38,11 @@ _None._
 
 ### New Features
 
-_None._
+- `scan_shipped_secrets` now also detects standalone 32- to 64-character hex values and HTTP(S) URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings. [#279]
 
 ### Bug Fixes
 
+- `scan_shipped_secrets` reports a standalone hex value near Zendesk as `BareHexKey` once. Contextual matches in longer strings keep their `ZendeskShapedToken` identity, and existing `URI` approvals still apply to the same HTTP credential. For a standalone hex value previously approved as `ZendeskShapedToken`, update the detector name and keep the digest. [#279]
 - `scan_shipped_secrets` shows each input path and the directory it scans inside each archive. [#281]
 
 ### Internal Changes
