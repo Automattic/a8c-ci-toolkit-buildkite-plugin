@@ -3,7 +3,7 @@
 
 #
 # Usage:
-#   scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app...
+#   scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg...
 #
 # Exit codes: 0 nothing new, 1 unapproved findings, 2 the scan could not run.
 #
@@ -26,7 +26,7 @@ end
 options = {}
 
 parser = OptionParser.new do |opts|
-  opts.banner = 'Usage: scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app...'
+  opts.banner = 'Usage: scan_shipped_secrets --baseline PATH [--trufflehog PATH] ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg...'
   opts.on('--baseline PATH', 'The findings approved to ship') { |value| options[:baseline] = value }
   opts.on('--trufflehog PATH', 'TruffleHog executable') { |value| options[:trufflehog] = value }
 end
@@ -34,7 +34,7 @@ end
 begin
   parser.parse!
   raise OptionParser::MissingArgument, '--baseline' unless options[:baseline]
-  raise OptionParser::MissingArgument, 'ARCHIVE.xcarchive.zip|APP.ipa|APP.app' if ARGV.empty?
+  raise OptionParser::MissingArgument, 'ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg' if ARGV.empty?
 
   baseline = ShippedSecrets.load_baseline(options[:baseline])
   ARGV.each { |input| ShippedSecrets.validate_input(input) }
@@ -45,6 +45,9 @@ begin
       if File.directory?(input)
         puts "  #{input.inspect} → App bundle"
         ShippedSecrets.scan_app(input, trufflehog: trufflehog)
+      elsif File.extname(input).casecmp?('.pkg')
+        puts "  #{input.inspect} → Expanded installer"
+        ShippedSecrets.scan_package(input, trufflehog: trufflehog)
       else
         ShippedSecrets.scan_archive(input, trufflehog: trufflehog) do |root|
           puts "  #{input.inspect} → #{root.inspect}"

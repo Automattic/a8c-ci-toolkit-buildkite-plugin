@@ -62,6 +62,23 @@ module ShippedSecretsFixtures
     write_zip(File.join(dir, 'demo.ipa'), { 'Payload/demo.app/demo' => BINARY })
   end
 
+  # A product installer like the one a Mac App Store export produces, built from `files` installed at `/`.
+  def fake_pkg(dir, files)
+    root = File.join(dir, 'pkgroot')
+    files.each { |name, content| write(root, name, content) }
+    yield root if block_given?
+    component = File.join(dir, 'component.pkg')
+    product = File.join(dir, 'demo.pkg')
+    [
+      ['pkgbuild', '--quiet', '--root', root, '--identifier', 'com.example.demo', '--version', '1', '--install-location', '/', component],
+      ['productbuild', '--quiet', '--package', component, product]
+    ].each do |command|
+      output, status = Open3.capture2e(*command)
+      raise "#{command.first} failed: #{output}" unless status.success?
+    end
+    product
+  end
+
   def trufflehog_available?
     return true if system('command -v trufflehog > /dev/null')
     raise 'trufflehog is not on the PATH, and TRUFFLEHOG_REQUIRED is set' if ENV['TRUFFLEHOG_REQUIRED']

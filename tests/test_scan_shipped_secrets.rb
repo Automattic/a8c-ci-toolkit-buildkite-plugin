@@ -425,6 +425,58 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
   end
 
+  context 'with a .pkg installer' do
+    before { skip 'pkgbuild and pkgutil need macOS' unless RUBY_PLATFORM.include?('darwin') }
+
+    it 'scans every component the installer would install' do
+      key = ShippedSecretsFixtures::FAKE_HEX_KEY
+      pkg = fake_pkg(dir, {
+                       'Applications/demo.app/Contents/MacOS/demo' => ShippedSecretsFixtures::BINARY,
+                       'Library/Demo/config.txt' => "#{key}\n"
+                     })
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include(%(#{pkg.inspect} → Expanded installer),
+                                "ZendeskShapedToken  #{token_digest}  ",
+                                "BareHexKey  #{ShippedSecrets.digest(key)}  ")
+      expect(output).to match(%r{ZendeskShapedToken  \h{16}  \S*Payload/Applications/demo\.app/Contents/MacOS/demo$})
+      expect(output).to match(%r{BareHexKey  \h{16}  \S*Payload/Library/Demo/config\.txt$})
+      expect(output).not_to include(key)
+    end
+
+    it 'fails closed on an installer without an app' do
+      pkg = fake_pkg(dir, { 'Library/Demo/config.txt' => 'clean' })
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include("Expected an app inside #{pkg}")
+    end
+
+    it 'rejects an installer whose only .app entries are a file and a symlink to a directory' do
+      pkg = fake_pkg(dir, { 'Library/Demo/config.txt' => 'clean', 'Applications/File.app' => 'clean' }) do |root|
+        File.symlink('../Library/Demo', File.join(root, 'Applications/Link.app'))
+      end
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include("Expected an app inside #{pkg}")
+    end
+  end
+
+  it 'fails closed on a .pkg without macOS pkgutil' do
+    skip 'pkgutil is available on macOS' if File.executable?(ShippedSecrets::PKGUTIL)
+    pkg = write(dir, 'demo.pkg', 'xar!')
+
+    output, status = scan(pkg, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include("Scanning #{pkg} needs macOS's /usr/sbin/pkgutil")
+  end
+
   it 'fails on a bare hex key in a shipped binary, without printing it' do
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
     app = File.join(dir, 'demo.app')
