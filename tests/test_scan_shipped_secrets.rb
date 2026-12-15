@@ -446,7 +446,7 @@ context 'scan_shipped_secrets with TruffleHog' do
     output, status = scan(app, baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(1), output
-    expect(output.scan(/UNAPPROVED  BareHexKey  (\h{16})  demo\.app\/Settings\.plist/).flatten)
+    expect(output.scan(%r{UNAPPROVED  BareHexKey  (\h{16})  demo\.app/Settings\.plist}).flatten)
       .to match_array(keys.map { |key| ShippedSecrets.digest(key) })
     expect(output).not_to include(*keys)
   end
@@ -478,7 +478,7 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("BareHexKey  #{ShippedSecrets.digest(keys.first)}  demo.app/encoded.txt",
                               "BareHexKey  #{ShippedSecrets.digest(keys.first)}  demo.app/packed.gz")
-    expect(output.scan(/UNAPPROVED  BareHexKey  (\h{16})  demo\.app\/nested\.zip/).flatten)
+    expect(output.scan(%r{UNAPPROVED  BareHexKey  (\h{16})  demo\.app/nested\.zip}).flatten)
       .to match_array(keys.map { |key| ShippedSecrets.digest(key) })
     expect(output).not_to include(*keys)
   end

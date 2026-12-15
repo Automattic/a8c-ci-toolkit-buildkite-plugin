@@ -5,7 +5,6 @@ require 'fileutils'
 require 'find'
 require 'json'
 require 'open3'
-require 'set'
 require 'tmpdir'
 require_relative 'binary_inputs'
 require_relative 'trufflehog'
@@ -77,6 +76,7 @@ module ShippedSecrets
     end
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def scan_tree(root, work, trufflehog:)
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
@@ -115,6 +115,7 @@ module ShippedSecrets
     consolidate_findings(values, root)
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity
   def consolidate_findings(values, root)
     # TruffleHog's URI digest can omit a query or part of the path. Keep its
     # existing approvals for the same HTTP credential in the same shipped file.

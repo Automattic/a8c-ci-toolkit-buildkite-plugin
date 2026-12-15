@@ -26,15 +26,16 @@ module ShippedSecrets
     return false unless File.extname(path).downcase == '.plist'
 
     sample = File.binread(path, 4096).to_s
-    sample.match?(/\A(?:\xef\xbb\xbf)?\s*</n) && sample.match?(/<plist[\s>\/]/n)
+    sample.match?(/\A(?:\xef\xbb\xbf)?\s*</n) && sample.match?(%r{<plist[\s>/]}n)
   end
 
   # TruffleHog (seen on 3.99.7) misreads Mach-O files as brotli and drops them, so scan their strings instead.
   # Xcode's `strings` stops before `__LINKEDIT`, hence the in-process regex.
-  def dump_strings(binary, destination, &block)
-    File.open(destination, 'w') { |file| write_strings(binary, file, &block) }
+  def dump_strings(binary, destination, &)
+    File.open(destination, 'w') { |file| write_strings(binary, file, &) }
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity
   def write_strings(binary, file)
     bytes = File.binread(binary)
     offset = 0
@@ -59,6 +60,7 @@ module ShippedSecrets
     files
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def prepare_dumps(root, dumps_dir, opaque: Set.new, &observe)
     sources = {}
     plists = {}

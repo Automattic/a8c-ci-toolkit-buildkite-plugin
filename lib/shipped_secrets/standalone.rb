@@ -28,6 +28,7 @@ module ShippedSecrets
     value.match?(/\A[0-9a-fA-F]{32,64}\z/) && value.downcase.chars.uniq.size >= MIN_DISTINCT_HEX_DIGITS
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def http_credential(value)
     return unless value.ascii_only? && value.match?(%r{\Ahttps?://}i) && value.include?('@')
 
@@ -56,7 +57,7 @@ module ShippedSecrets
     end
   end
 
-  def each_resource_line(path)
+  def each_resource_line(path, &)
     File.open(path, 'rb') do |io|
       encoding = io.set_encoding_by_bom
       unless encoding
@@ -68,13 +69,14 @@ module ShippedSecrets
         return false unless encoding
       end
       io.set_encoding(encoding, Encoding::UTF_8, invalid: :replace, undef: :replace) unless encoding == Encoding::BINARY
-      io.each_line { |line| yield line }
+      io.each_line(&)
       true
     end
   end
 
   # For BOM-less UTF-16, an ASCII code unit's byte offset identifies the
   # byte order. A text resource can start with non-Latin characters.
+  # rubocop:disable-next Metrics/CyclomaticComplexity
   def resource_encoding(sample, path)
     wide = sample.match(/(?:[\t\r\n\x20-\x7e]\x00){2,}/n)
     if wide && (wide.begin(0) <= 1 || %w[.txt .strings .xml .plist].include?(File.extname(path).downcase))
