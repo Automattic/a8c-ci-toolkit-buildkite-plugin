@@ -17,7 +17,9 @@ module ShippedSecrets
       expanded = File.join(work, 'package')
       _, output, status = Open3.capture3(PKGUTIL, '--expand-full', File.absolute_path(pkg), expanded)
       raise "pkgutil could not expand #{pkg.inspect}: #{output.strip}" unless status.success?
-      raise ArgumentError, "Expected an app inside #{pkg}" if Dir.glob('**/*.app', base: expanded).empty?
+
+      apps = Dir.glob('**/*.app', base: expanded)
+      raise ArgumentError, "Expected an app inside #{pkg}" unless apps.any? { |path| File.lstat(File.join(expanded, path)).directory? }
 
       scan_tree(File.realpath(expanded), work, trufflehog: trufflehog)
     end

@@ -66,6 +66,7 @@ module ShippedSecretsFixtures
   def fake_pkg(dir, files)
     root = File.join(dir, 'pkgroot')
     files.each { |name, content| write(root, name, content) }
+    yield root if block_given?
     component = File.join(dir, 'component.pkg')
     product = File.join(dir, 'demo.pkg')
     [

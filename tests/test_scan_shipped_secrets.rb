@@ -454,6 +454,17 @@ context 'scan_shipped_secrets with TruffleHog' do
       expect(status.exitstatus).to eq(2), output
       expect(output).to include("Expected an app inside #{pkg}")
     end
+
+    it 'rejects an installer whose only .app entries are a file and a symlink to a directory' do
+      pkg = fake_pkg(dir, { 'Library/Demo/config.txt' => 'clean', 'Applications/File.app' => 'clean' }) do |root|
+        File.symlink('../Library/Demo', File.join(root, 'Applications/Link.app'))
+      end
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include("Expected an app inside #{pkg}")
+    end
   end
 
   it 'fails closed on a .pkg without macOS pkgutil' do
