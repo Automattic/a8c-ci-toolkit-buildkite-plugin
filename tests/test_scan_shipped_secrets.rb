@@ -1081,12 +1081,11 @@ context 'scan_shipped_secrets on Android' do
     end
     fallback = write(dir, 'bin/aapt2', "#!/bin/sh\n")
     File.chmod(0o755, fallback)
-    allow(ENV).to receive(:[]).and_call_original
-    allow(ENV).to receive(:[]).with('ANDROID_HOME').and_return(dir)
     allow(ENV).to receive(:fetch).and_call_original
+    allow(ENV).to receive(:fetch).with('ANDROID_HOME', nil).and_return(dir)
     allow(ENV).to receive(:fetch).with('PATH').and_return(File.dirname(fallback))
 
-    expect(ShippedSecrets::AndroidPackage.find_aapt2).to eq(File.join(dir, 'build-tools/10.0.0/aapt2'))
+    expect(ShippedSecrets.find_aapt2).to eq(File.join(dir, 'build-tools/10.0.0/aapt2'))
   end
 
   it 'rejects a zip renamed to look like an Android package' do
@@ -1129,7 +1128,7 @@ context 'scan_shipped_secrets on Android' do
     }
     package = write_zip(File.join(dir, 'ordered.aab'), entries, reverse_directory: true)
     File.binwrite(package, File.binread(package).sub('unused', 'broken'))
-    allow(ShippedSecrets::AndroidPackage).to receive(:find_aapt2).and_return('/bin/echo')
+    allow(ShippedSecrets).to receive(:find_aapt2).and_return('/bin/echo')
 
     root = File.join(dir, 'payload')
     Dir.mkdir(root)
@@ -1183,7 +1182,7 @@ context 'scan_shipped_secrets on Android' do
   %w[apk aab].each do |ext|
     it "finds credentials in DEX, resources, XML, assets and native code in an #{ext.upcase}" do
       skip 'trufflehog is not installed' unless trufflehog_available?
-      aapt2 = ShippedSecrets::AndroidPackage.find_aapt2
+      aapt2 = ShippedSecrets.find_aapt2
       skip 'aapt2 is not installed' unless aapt2 || ENV['ANDROID_SCANNER_REQUIRED']
       expect(aapt2).not_to be_nil
 
