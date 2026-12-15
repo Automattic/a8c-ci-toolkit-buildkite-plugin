@@ -2,6 +2,7 @@
 
 require 'json'
 require 'open3'
+require_relative 'standalone'
 
 # Prepare text for the detectors from shipped Apple binary formats.
 module ShippedSecrets
@@ -17,15 +18,18 @@ module ShippedSecrets
     header = File.binread(path, 8).to_s
     return :mach_o if MACH_O_MAGICS.include?(header.byteslice(0, 4))
 
-    :binary_plist if header == 'bplist00'
+    return :binary_plist if header == 'bplist00'
+
+    :xml_plist if xml_plist?(path)
   end
 
   # TruffleHog (seen on 3.99.7) misreads Mach-O files as brotli and drops them, so scan their strings instead.
   # Xcode's `strings` stops before `__LINKEDIT`, hence the in-process regex.
-  def dump_strings(binary, destination)
-    File.open(destination, 'w') { |file| write_strings(binary, file) }
+  def dump_strings(binary, destination, &)
+    File.open(destination, 'w') { |file| write_strings(binary, file, &) }
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity
   def write_strings(binary, file)
     bytes = File.binread(binary)
     offset = 0
@@ -33,8 +37,11 @@ module ShippedSecrets
       text = run[0]
       decoded = text.delete("\0")
       # The shared byte can belong to either encoding. Keep the standalone word next to the preceding keyword.
-      file.puts(decoded[1..]) if offset.positive? && run.begin(0) == offset && text.include?("\0") && decoded.size > 3
+      shared = offset.positive? && run.begin(0) == offset && text.include?("\0")
+      file.puts(decoded[1..]) if shared && decoded.size > 3
       file.puts(decoded)
+      # For standalone findings, the preceding ASCII run owns its last byte.
+      yield(shared ? decoded[1..] : decoded) if block_given?
       offset = run.end(0) - 1
     end
   end
@@ -47,25 +54,37 @@ module ShippedSecrets
     files
   end
 
-  def prepare_dumps(root, dumps_dir)
+  # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
+  def prepare_dumps(root, dumps_dir, opaque: Set.new, &observe)
     sources = {}
     plists = {}
     shipped_files(root).each_with_index do |path, index|
       case binary_format(path)
       when :mach_o
         dump = File.join(dumps_dir, "#{index}.txt")
-        dump_strings(path, dump)
+        dump_strings(path, dump) { |value| observe&.call(path, value) }
         sources[dump] = path
-      when :binary_plist
+      when :binary_plist, :xml_plist
         plists[File.join(dumps_dir, "#{index}.plist")] = path
+      else
+        next unless observe
+
+        text = with_resource_text(path) do |io|
+          io.each_line { |line| observe.call(path, line) }
+        end
+        opaque << path unless text
       end
     end
     return sources if plists.empty?
 
     decode_plists(plists, root)
     plists.each do |directory, path|
-      write_plist_strings(directory)
-      Dir.each_child(directory) { |name| sources[File.join(directory, name)] = path }
+      write_plist_strings(directory) { |value| observe&.call(path, value) }
+      Dir.each_child(directory) do |name|
+        file = File.join(directory, name)
+        sources[file] = path
+        opaque << file if File.extname(name) == '.bin'
+      end
     end
     sources
   end
@@ -75,20 +94,27 @@ module ShippedSecrets
     failed_dump, _, status = Open3.capture3('python3', '-I', helper, stdin_data: JSON.generate(plists))
     return if status.success?
 
-    reason = status.exitstatus == 3 ? 'Binary plist expansion limit exceeded' : 'Could not decode binary plist'
-    raise "#{reason}: #{plists.fetch(failed_dump.chomp, root)}"
+    path = plists.fetch(failed_dump.chomp, root)
+    xml = File.file?(path) && xml_plist?(path)
+    reason = if status.exitstatus == 3
+               xml ? 'XML plist expansion limit exceeded' : 'Binary plist expansion limit exceeded'
+             else
+               xml ? 'Could not decode XML plist' : 'Could not decode binary plist'
+             end
+    raise "#{reason}: #{path}"
   end
 
-  def write_plist_strings(directory)
+  def write_plist_strings(directory, &block)
     manifest = File.join(directory, 'values.jsonl')
     File.open(File.join(directory, 'strings.txt'), 'w') do |output|
       File.foreach(manifest) do |line|
         value = JSON.parse(line)
         if value.is_a?(Integer)
           # Keep the data object's printable strings near its plist key as well as scanning its bytes separately.
-          write_strings(File.join(directory, "#{value}.bin"), output)
+          write_strings(File.join(directory, "#{value}.bin"), output, &block)
         else
           output.puts(value)
+          yield value if block
         end
       end
     end

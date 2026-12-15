@@ -6,3 +6,11 @@ detectors:
       - zendesk
     regex:
       token: '\b([A-Za-z0-9]{40})\b'
+
+  # TruffleHog also opens nested archives and decodes representations such as Base64.
+  # Return one block from the first candidate to the end of the chunk. A regex result
+  # per value would silently stop after 100 matches. Ruby checks each line in the block.
+  - name: DecodedShippedStrings
+    keywords: ['http', '0', '1', '2', '3', '4', '5', '6', '7', '8', '9', 'a', 'b', 'c', 'd', 'e', 'f']
+    regex:
+      block: '(?is)(?:\n|\A)(?:[0-9a-f]{32,64}\r?(?:\n|\z)|https?://[^\s]*@[^\s]*\r?(?:\n|\z)).*'

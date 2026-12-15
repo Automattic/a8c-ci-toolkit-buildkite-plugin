@@ -11,8 +11,10 @@ require_relative '../../lib/shipped_secrets/scanner'
 module ShippedSecretsFixtures
   BIN = File.expand_path('../../bin/scan_shipped_secrets', __dir__)
   MACH_O_HEADER = "\xCF\xFA\xED\xFE\x0C\x00\x00\x01".b
-  # Shaped like a Zendesk API token; not a real one.
-  FAKE_TOKEN = Digest::SHA256.hexdigest('synthetic scanner fixture')[0, 40]
+  # Shaped like a Zendesk API token; not a real one. Letters only so the fixture exercises the contextual detector.
+  FAKE_TOKEN = Digest::SHA256.hexdigest('synthetic scanner fixture')[0, 40].tr('0-9a-f', 'g-v')
+  # Shaped like a bare hex API key; not a real one.
+  FAKE_HEX_KEY = Digest::SHA256.hexdigest('synthetic hex key fixture')[0, 32]
   BINARY = "#{MACH_O_HEADER}#{"\0" * 64}zendesk\0#{FAKE_TOKEN}\0".b
 
   def scan(*inputs, baseline:, trufflehog: 'trufflehog', chdir: Dir.pwd)
@@ -58,6 +60,23 @@ module ShippedSecretsFixtures
 
   def fake_ipa(dir)
     write_zip(File.join(dir, 'demo.ipa'), { 'Payload/demo.app/demo' => BINARY })
+  end
+
+  # A product installer like the one a Mac App Store export produces, built from `files` installed at `/`.
+  def fake_pkg(dir, files)
+    root = File.join(dir, 'pkgroot')
+    files.each { |name, content| write(root, name, content) }
+    yield root if block_given?
+    component = File.join(dir, 'component.pkg')
+    product = File.join(dir, 'demo.pkg')
+    [
+      ['pkgbuild', '--quiet', '--root', root, '--identifier', 'com.example.demo', '--version', '1', '--install-location', '/', component],
+      ['productbuild', '--quiet', '--package', component, product]
+    ].each do |command|
+      output, status = Open3.capture2e(*command)
+      raise "#{command.first} failed: #{output}" unless status.success?
+    end
+    product
   end
 
   def trufflehog_available?

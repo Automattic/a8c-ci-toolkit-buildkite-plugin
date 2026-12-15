@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require 'rspec'
+require 'rubygems/package'
 require_relative 'scan_shipped_secrets/support'
 
 context 'scan_shipped_secrets building blocks' do
@@ -30,6 +31,75 @@ context 'scan_shipped_secrets building blocks' do
     expect(ShippedSecrets.binary_format(write(dir, 'app', "#{ShippedSecretsFixtures::MACH_O_HEADER}rest"))).to eq(:mach_o)
     expect(ShippedSecrets.binary_format(write(dir, 'Info.plist', '<?xml version="1.0"?>'))).to be_nil
     expect(ShippedSecrets.binary_format(write(dir, 'empty', ''))).to be_nil
+  end
+
+  it 'counts distinct hex digits without regard to case' do
+    expect(ShippedSecrets.bare_hex_key?('012345aA' * 4)).to be(false)
+    expect(ShippedSecrets.bare_hex_key?('012345aB' * 4)).to be(true)
+  end
+
+  it 'ignores duplicate decoded fragments in either order and keeps HTML-only matches elsewhere' do
+    app = File.join(File.realpath(dir), 'demo.app')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    text = write(app, 'build.txt', "build-#{key}")
+    html = write(app, 'index.html', "<div>#{key}</div>")
+    both = write(app, 'both.html', "build-#{key}\n<div>#{key}</div>")
+    result = lambda do |path, decoder, line = 1|
+      { DetectorName: 'CustomRegex', ExtraData: { name: 'DecodedShippedStrings' }, Raw: key,
+        DecoderName: decoder, SourceMetadata: { Data: { Filesystem: { file: path, line: line } } } }.to_json
+    end
+
+    rows = [result.call(text, 'PLAIN'), result.call(text, 'HTML'), result.call(html, 'HTML'),
+            result.call(both, 'PLAIN'), result.call(both, 'HTML', 2)]
+    [rows, rows.reverse].each do |results|
+      trufflehog = stub_trufflehog(dir, <<~SH)
+        echo "$@" | grep -q -- '--deduplication-cache-size=0' || exit 1
+        cat <<'JSON'
+        #{results.join("\n")}
+        JSON
+      SH
+      output, status = scan(app, baseline: empty_baseline(dir), trufflehog: trufflehog)
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/index.html",
+                                "BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/both.html")
+      expect(output).not_to include('demo.app/build.txt')
+    end
+  end
+
+  it 'retains an engine finding when a packaged resource cannot be confirmed' do
+    path = write(dir, 'resource.zip', "PK\x03\x04truncated")
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+
+    expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
+  it 'keeps engine findings for unknown binary members even when a directory looks like a font' do
+    path = write_zip(File.join(dir, 'resource.zip'), { 'fonts.ttf/unknown' => "\0" * 64 })
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+
+    expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
+  it 'retains a finding when ZIP name truncation would make a text member look like a font' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    path = write_zip(File.join(dir, 'resource.zip'), { "file.ttf\0.txt" => key })
+
+    expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
+  it 'confirms complete lines alongside skipped assets in tar archives' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    path = File.join(dir, 'resources.tar')
+    File.open(path, 'wb') do |file|
+      Gem::Package::TarWriter.new(file) do |tar|
+        tar.add_file('icon.icns', 0o644) { |io| io.write("icns\0\0\0\x08") }
+        tar.add_file('rows.txt', 0o644) { |io| io.write("build-#{key.reverse}\n#{key}\n") }
+      end
+    end
+
+    candidates = { path => Set[key, key.reverse] }
+    expect { |result| ShippedSecrets.confirm_archive_lines(candidates, &result) }.to yield_successive_args([path, key])
   end
 
   it 'keeps standalone three-character detector keywords in a strings dump' do
@@ -74,16 +144,72 @@ context 'scan_shipped_secrets building blocks' do
   it 'loads a quoted all-digit digest' do
     baseline = write(dir, 'baseline.yml', "- detector: X\n  digest: '1234567890123456'\n  reason: Quoted.\n")
 
-    expect(ShippedSecrets.load_baseline(baseline)).to eq(Set[%w[X 1234567890123456]])
+    expect(ShippedSecrets.load_baseline(baseline).digests).to eq(Set[%w[X 1234567890123456]])
   end
 
   it 'approves a finding only when both detector and digest match' do
-    baseline = Set[%w[ZendeskShapedToken abc]]
+    baseline = ShippedSecrets::Baseline.new(digests: Set[%w[ZendeskShapedToken abc]], path_rules: [])
     finding = ->(detector, digest) { ShippedSecrets::Finding.new(detector: detector, digest: digest, path: 'x') }
 
     expect(ShippedSecrets.approved?(finding.call('ZendeskShapedToken', 'abc'), baseline)).to be true
     expect(ShippedSecrets.approved?(finding.call('ZendeskShapedToken', 'def'), baseline)).to be false
     expect(ShippedSecrets.approved?(finding.call('Other', 'abc'), baseline)).to be false
+  end
+
+  context 'with path entries' do
+    let(:excepted) { 'aaaaaaaaaaaaaaaa' }
+    let(:baseline) do
+      ShippedSecrets.load_baseline(write(dir, 'baseline.yml', <<~YAML))
+        - detector: BareHexKey
+          path: "**/DOCore.framework/RestrictedEntryIDs.plist"
+          except: ["#{excepted.capitalize}"]
+          reason: Entry IDs.
+      YAML
+    end
+    let(:finding) do
+      lambda do |path, detector: 'BareHexKey', digest: 'bbbbbbbbbbbbbbbb'|
+        ShippedSecrets::Finding.new(detector: detector, digest: digest, path: path)
+      end
+    end
+
+    it 'approves the detector in the matching file wherever the input puts it' do
+      %w[
+        Applications/Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist
+        Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist
+        component.pkg/Payload/Applications/Demo.app/Contents/Frameworks/DOCore.framework/RestrictedEntryIDs.plist
+      ].each do |path|
+        expect(ShippedSecrets.approved?(finding.call(path), baseline)).to be(true), path
+      end
+    end
+
+    it 'keeps other detectors, other files and excepted digests unapproved' do
+      path = 'Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist'
+
+      expect(ShippedSecrets.approved?(finding.call(path, detector: 'URLWithCredentials'), baseline)).to be false
+      expect(ShippedSecrets.approved?(finding.call('Demo.app/Frameworks/DOCore.framework/Other.plist'), baseline)).to be false
+      expect(ShippedSecrets.approved?(finding.call(path, digest: excepted), baseline)).to be false
+    end
+
+    it 'lets a digest entry approve a value its path entry excepts' do
+      baseline.digests << ['BareHexKey', excepted]
+      path = 'Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist'
+
+      expect(ShippedSecrets.approving_rule(finding.call(path, digest: excepted), baseline)).to eq(:digest)
+    end
+
+    it 'refuses an entry with both a digest and a path' do
+      entry = "- detector: X\n  digest: aaaaaaaaaaaaaaaa\n  path: '**/x'\n  reason: Both.\n"
+
+      expect { ShippedSecrets.load_baseline(write(dir, 'both.yml', entry)) }.to raise_error(ArgumentError, /either a digest or a path/)
+    end
+
+    it 'refuses except on a digest entry and malformed except digests' do
+      on_digest = "- detector: X\n  digest: aaaaaaaaaaaaaaaa\n  except: [bbbbbbbbbbbbbbbb]\n  reason: Except.\n"
+      malformed = "- detector: X\n  path: '**/x'\n  except: [nope]\n  reason: Malformed.\n"
+
+      expect { ShippedSecrets.load_baseline(write(dir, 'on_digest.yml', on_digest)) }.to raise_error(ArgumentError, /only applies to a path entry/)
+      expect { ShippedSecrets.load_baseline(write(dir, 'malformed.yml', malformed)) }.to raise_error(ArgumentError, /16 hex characters/)
+    end
   end
 end
 
@@ -145,6 +271,21 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
 
     expect(status.exitstatus).to eq(2), output
     expect(output).to include("Baseline entry 1 in #{baseline}")
+    expect(output).not_to include('private-test-data')
+  end
+
+  it 'rejects a misspelled except field without printing the entry' do
+    baseline = write(dir, 'baseline.yml', <<~YAML)
+      - detector: BareHexKey
+        path: "**/IDs.txt"
+        excpet: ["aaaaaaaaaaaaaaaa"]
+        reason: private-test-data
+    YAML
+
+    output, status = scan(fake_app(dir, 'demo.app'), baseline: baseline, trufflehog: stub_trufflehog(dir, ''))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Baseline entry 1', 'unknown field')
     expect(output).not_to include('private-test-data')
   end
 
@@ -242,6 +383,16 @@ context 'scan_shipped_secrets on input that must not pass as clean' do
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('Binary plist expansion limit exceeded', 'Shared.plist')
     expect(output).not_to include('sample metadata')
+  end
+
+  it 'names an unreadable XML plist without printing its contents' do
+    app = File.join(dir, 'demo.app')
+    write(app, 'Bad.plist', '<plist><dict><key>private-test-data</key>')
+    output, status = scan(app, baseline: empty_baseline(dir), trufflehog: stub_trufflehog(dir, 'exit 0'))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Could not decode XML plist', 'Bad.plist')
+    expect(output).not_to include('private-test-data')
   end
 
   it 'fails closed without logging data from an unreadable binary plist' do
@@ -345,10 +496,312 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
   end
 
-  it 'passes when the token is in the baseline' do
+  it 'approves a file of IDs by path, reports the count, and still fails on an excepted value' do
+    ids = (1..40).map { |n| Digest::SHA256.hexdigest("synthetic entry id #{n}")[0, 32] }
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    ipa = write_zip(File.join(dir, 'demo.ipa'), {
+                      'Payload/demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.txt' => "#{(ids + [key]).join("\n")}\n",
+                      'Payload/demo.app/config.txt' => "#{ids.first}\n"
+                    })
+    baseline = write(dir, 'baseline.yml', <<~YAML)
+      - detector: BareHexKey
+        path: "**/DOCore.framework/RestrictedEntryIDs.txt"
+        except: ["#{ShippedSecrets.digest(key).upcase}"]
+        reason: Entry IDs.
+    YAML
+
+    output, status = scan(ipa, baseline: baseline)
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include('40 approved finding(s), 2 not in the baseline.',
+                              '  approved    40 BareHexKey finding(s) by path **/DOCore.framework/RestrictedEntryIDs.txt',
+                              "UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.txt",
+                              "UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(ids.first)}  demo.app/config.txt")
+    expect(output).not_to include(key)
+  end
+
+  context 'with a .pkg installer' do
+    before { skip 'pkgbuild and pkgutil need macOS' unless RUBY_PLATFORM.include?('darwin') }
+
+    it 'scans every component the installer would install' do
+      key = ShippedSecretsFixtures::FAKE_HEX_KEY
+      pkg = fake_pkg(dir, {
+                       'Applications/demo.app/Contents/MacOS/demo' => ShippedSecretsFixtures::BINARY,
+                       'Library/Demo/config.txt' => "#{key}\n"
+                     })
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include(%(#{pkg.inspect} → Expanded installer),
+                                "ZendeskShapedToken  #{token_digest}  ",
+                                "BareHexKey  #{ShippedSecrets.digest(key)}  ")
+      expect(output).to match(%r{ZendeskShapedToken  \h{16}  \S*Payload/Applications/demo\.app/Contents/MacOS/demo$})
+      expect(output).to match(%r{BareHexKey  \h{16}  \S*Payload/Library/Demo/config\.txt$})
+      expect(output).not_to include(key)
+    end
+
+    it 'fails closed on an installer without an app' do
+      pkg = fake_pkg(dir, { 'Library/Demo/config.txt' => 'clean' })
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include("Expected an app inside #{pkg}")
+    end
+
+    it 'rejects an installer whose only .app entries are a file and a symlink to a directory' do
+      pkg = fake_pkg(dir, { 'Library/Demo/config.txt' => 'clean', 'Applications/File.app' => 'clean' }) do |root|
+        File.symlink('../Library/Demo', File.join(root, 'Applications/Link.app'))
+      end
+
+      output, status = scan(pkg, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include("Expected an app inside #{pkg}")
+    end
+  end
+
+  it 'fails closed on a .pkg without macOS pkgutil' do
+    skip 'pkgutil is available on macOS' if File.executable?(ShippedSecrets::PKGUTIL)
+    pkg = write(dir, 'demo.pkg', 'xar!')
+
+    output, status = scan(pkg, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include("Scanning #{pkg} needs macOS's /usr/sbin/pkgutil")
+  end
+
+  it 'fails on a bare hex key in a shipped binary, without printing it' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}apiKey\0#{key}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo")
+    expect(output).not_to include(key)
+  end
+
+  it 'ignores low-variety hex runs such as zero padding' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    zeros = '0' * 36
+    pattern = 'deadbeef' * 4
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}#{zeros}\0#{pattern}\0apiKey\0#{key}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo",
+                              '0 approved finding(s), 1 not in the baseline.')
+  end
+
+  it 'reports a hex value next to zendesk once, as a bare hex key' do
+    key = Digest::SHA256.hexdigest('synthetic hex Zendesk fixture')[0, 40]
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}zendesk\0#{key}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo")
+    expect(output).to include('0 approved finding(s), 1 not in the baseline.')
+  end
+
+  it 'keeps the contextual Zendesk finding in a resource with no standalone hex match' do
+    key = Digest::SHA256.hexdigest('synthetic contextual hex fixture')[0, 40]
+    app = File.join(dir, 'demo.app')
+    write(app, 'config.json', JSON.generate(zendesk: key))
+    write(app, 'other.txt', key)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("ZendeskShapedToken  #{ShippedSecrets.digest(key)}  demo.app/config.json",
+                              "BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/other.txt",
+                              '0 approved finding(s), 2 not in the baseline.')
+  end
+
+  it 'ignores hex that is part of a longer string' do
+    app = File.join(dir, 'demo.app')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}build-#{key}\0#{key[0, 31]}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(0), output
+  end
+
+  it 'ignores hex that the UTF-16 decoder assembles from scattered bytes' do
+    app = File.join(dir, 'demo.app')
+    # Shaped like the block index at the end of a compiled asset catalog: big-endian offsets and lengths.
+    # Vary the lengths so the padding filter alone cannot make this test pass.
+    index = ShippedSecretsFixtures::FAKE_HEX_KEY.bytes.each_with_index.map do |length, i|
+      [0x000af5e0 + (0x40 * i), length].pack('N2')
+    end.join
+    write(app, 'Assets.car', index)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(0), output
+  end
+
+  it 'reports every distinct hex value in a dense shipped plist' do
+    keys = Array.new(160) { |index| Digest::SHA256.hexdigest("synthetic plist row #{index}")[0, 32] }
+    script = 'import plistlib, sys; sys.stdout.buffer.write(plistlib.dumps(sys.stdin.read().splitlines(), fmt=plistlib.FMT_BINARY))'
+    plist, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: keys.join("\n"), binmode: true)
+    expect(status).to be_success
+    app = File.join(dir, 'demo.app')
+    write(app, 'Settings.plist', plist)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output.scan(%r{UNAPPROVED  BareHexKey  (\h{16})  demo\.app/Settings\.plist}).flatten)
+      .to match_array(keys.map { |key| ShippedSecrets.digest(key) })
+    expect(output).not_to include(*keys)
+  end
+
+  it 'finds a standalone value in XML plists across prologs and encodings' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    app = File.join(dir, 'demo.app')
+    script = 'import plistlib, sys; sys.stdout.buffer.write(plistlib.dumps({"client": sys.stdin.read()}))'
+    plist, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: key)
+    expect(status).to be_success
+    write(app, 'Settings.plist', plist)
+    xml = "<plist><string>#{key}</string></plist>"
+    write(app, 'Comment.plist', "\n<!-- <client> #{'x' * 4096} -->\n#{xml}")
+    write(app, 'Doctype.plist', "<!DOCTYPE plist>\n#{xml}")
+    write(app, 'Little.plist', "\uFEFF#{xml}".encode('UTF-16LE'))
+    write(app, 'Big.plist', "\uFEFF#{xml}".encode('UTF-16BE'))
+    write(app, 'Empty.plist', '')
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    %w[Settings Comment Doctype Little Big].each do |name|
+      expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/#{name}.plist")
+    end
+  end
+
+  it 'retains findings in engine-decoded resources, including a dense nested ZIP' do
+    keys = Array.new(160) { |index| Digest::SHA256.hexdigest("synthetic packaged row #{index}")[0, 32] }
+    app = File.join(dir, 'demo.app')
+    write(app, 'encoded.txt', [keys.first].pack('m0'))
+    write(app, 'packed.gz', Zlib.gzip(keys.first))
+    write_zip(File.join(app, 'nested.zip'), { 'rows.txt' => [keys.first, 'example', *keys.drop(1)].join("\n") })
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("BareHexKey  #{ShippedSecrets.digest(keys.first)}  demo.app/encoded.txt",
+                              "BareHexKey  #{ShippedSecrets.digest(keys.first)}  demo.app/packed.gz")
+    expect(output.scan(%r{UNAPPROVED  BareHexKey  (\h{16})  demo\.app/nested\.zip}).flatten)
+      .to match_array(keys.map { |key| ShippedSecrets.digest(key) })
+    expect(output).not_to include(*keys)
+  end
+
+  it 'ignores build and checksum fragments alongside fonts and keeps standalone keys' do
+    labels = Array.new(2500) { |index| "build-#{Digest::SHA256.hexdigest("build #{index}")}" }
+    app = File.join(dir, 'demo.app')
+    write(app, 'labels.txt', labels.join("\n"))
+    checksums = Array.new(2000) { |index| Digest::SHA512.hexdigest("public checksum #{index}") }
+    pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZQAAAABJRU5ErkJggg=='.unpack1('m0')
+    entries = {
+      'pixel.png' => pixel,
+      'labels.txt' => ["#{'x' * 511}é", *labels].join("\n"),
+      'SHA512SUMS' => checksums.join("\n")
+    }
+    write_zip(File.join(app, 'Labels.zip'), entries)
+    entries['fonts/body.TTF'] = "\x00\x01\x00\x00"
+    write_zip(File.join(app, 'WithFont.zip'), entries)
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    write_zip(File.join(app, 'WithKey.zip'), entries.merge('settings.ttf.txt' => key))
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/WithKey.zip",
+                              '0 approved finding(s), 1 not in the baseline.')
+    expect(output).not_to include(key)
+  end
+
+  it 'finds the same complete line in plain and UTF-16 resources' do
+    app = File.join(dir, 'demo.app')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    text = "title\r\n#{key}\r\ndone\r\n"
+    write(app, 'ascii.txt', text)
+    { 'UTF-16LE' => "\xff\xfe".b, 'UTF-16BE' => "\xfe\xff".b }.each do |encoding, bom|
+      write(app, "#{encoding}.txt", bom + text.encode(encoding).b)
+      write(app, "#{encoding}-no-bom.txt", "設定\n#{text}".encode(encoding).b)
+    end
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output.scan("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/").size).to eq(5)
+    expect(output).to include('0 approved finding(s), 5 not in the baseline.')
+  end
+
+  it 'reports only the stored hex key where ASCII meets a UTF-16 Mach-O string' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', ShippedSecretsFixtures::MACH_O_HEADER + "labelValue\0".b + key.encode('UTF-16LE').b + "\0\0".b)
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/demo",
+                              '0 approved finding(s), 1 not in the baseline.')
+  end
+
+  it 'fails on a URL with credentials before its host, without printing them' do
+    url = "https://#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com/42"
+    app = File.join(dir, 'demo.app')
+    write(app, 'demo', "#{ShippedSecretsFixtures::MACH_O_HEADER}dsn\0#{url}\0")
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  URLWithCredentials  #{ShippedSecrets.digest(url)}  demo.app/demo")
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
+  it 'detects URL user information with an empty path and ignores an email address in a query' do
+    app = File.join(dir, 'demo.app')
+    url = "https://#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com"
+    write(app, 'endpoints.txt', [url, 'https://example.com?contact=help@example.org/tickets',
+                                 'https://example.com/contact/@support', 'https://bad host@example.com/invalid'].join("\n"))
+
+    output, status = scan(app, baseline: empty_baseline(dir))
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("URLWithCredentials  #{ShippedSecrets.digest(url)}  demo.app/endpoints.txt",
+                              '0 approved finding(s), 1 not in the baseline.')
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
+  it 'honors an existing URI baseline for a basic-auth URL' do
+    app = File.join(dir, 'demo.app')
+    url = "https://operator:#{ShippedSecretsFixtures::FAKE_HEX_KEY}@errors.example.com/reports"
+    write(app, 'endpoint.txt', "#{url}?team=ios#daily")
+    baseline = write(dir, 'baseline.yml', [{ 'detector' => 'URI', 'digest' => ShippedSecrets.digest(url),
+                                             'reason' => 'Synthetic fixture.' }].to_yaml)
+
+    output, status = scan(app, baseline: baseline)
+
+    expect(status.exitstatus).to eq(0), output
+    expect(output).to include("URI  #{ShippedSecrets.digest(url)}  demo.app/endpoint.txt",
+                              '1 approved finding(s), 0 not in the baseline.')
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
+  it 'passes when the token digest is uppercase in the baseline' do
     baseline = write(dir, 'baseline.yml', <<~YAML)
       - detector: ZendeskShapedToken
-        digest: #{token_digest}
+        digest: "#{token_digest.upcase}"
         reason: Test fixture.
     YAML
 

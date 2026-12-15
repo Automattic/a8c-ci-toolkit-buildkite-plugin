@@ -12,18 +12,34 @@ module ShippedSecrets
       trufflehog, 'filesystem', root, dumps_dir,
       '--config', DETECTORS,
       '--exclude-paths', exclude,
+      # TruffleHog otherwise keeps whichever decoder reports a match first.
+      '--deduplication-cache-size=0',
       '--log-level=2', '--no-verification', '--no-ignore-tag', '--no-update', '--json', '--fail-on-scan-errors'
     ]
     stdout, stderr, status = Open3.capture3(*command)
     check_scan_status(stderr, status, root, sources)
 
-    stdout.each_line.map do |line|
+    results = stdout.each_line.map do |line|
       parsed = JSON.parse(line)
       raise JSON::ParserError unless parsed.is_a?(Hash) && parsed['Raw'].is_a?(String)
 
       parsed
     rescue JSON::ParserError
       raise 'TruffleHog printed a line that is not a JSON result; its output format may have changed'
+    end
+    prefer_plain_blocks(results)
+  end
+
+  # HTML can repeat a plain block cut off at a chunk boundary. Only the plain
+  # result is checked against complete lines. Keep genuinely decoded blocks.
+  def prefer_plain_blocks(results)
+    plain = results.filter_map do |result|
+      [result['SourceMetadata'], secret(result)] if detector_name(result) == 'DecodedShippedStrings' && result['DecoderName'] == 'PLAIN'
+    end.to_set
+
+    results.reject do |result|
+      detector_name(result) == 'DecodedShippedStrings' && result['DecoderName'] != 'PLAIN' &&
+        plain.include?([result['SourceMetadata'], secret(result)])
     end
   end
 

@@ -40,9 +40,13 @@ _None._
 
 - Add `buildkite-pipeline-upload` command. [#284]
 - `notify_skipped_steps` accepts the options of `buildkite-agent pipeline upload`, for its dry run. [#284]
+- A `scan_shipped_secrets` baseline entry can approve every finding of a detector in files matching a `path` glob, with optional `except` digests, instead of a single `digest`. The scanner compares digests case-insensitively and rejects unknown baseline fields. [#283]
+- `scan_shipped_secrets` accepts a macOS `.pkg` installer and scans every component it would install. [#282]
+- `scan_shipped_secrets` now also detects standalone 32- to 64-character hex values and HTTP(S) URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings. [#279]
 
 ### Bug Fixes
 
+- `scan_shipped_secrets` reports a standalone hex value near Zendesk as `BareHexKey` once. Contextual matches in longer strings keep their `ZendeskShapedToken` identity, and existing `URI` approvals still apply to the same HTTP credential. For a standalone hex value previously approved as `ZendeskShapedToken`, update the detector name and keep the digest. [#279]
 - `scan_shipped_secrets` shows each input path and the directory it scans inside each archive. [#281]
 
 ### Internal Changes

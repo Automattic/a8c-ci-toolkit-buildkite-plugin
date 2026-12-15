@@ -7,9 +7,10 @@ require 'json'
 require 'open3'
 require 'tmpdir'
 require_relative 'binary_inputs'
+require_relative 'package'
 require_relative 'trufflehog'
 
-# Finds credentials in what an .xcarchive, an .ipa or a built .app ships, reporting each by digest so its value never reaches the log.
+# Finds credentials in what an .xcarchive, an .ipa, a built .app or a .pkg installer ships, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
   DETECTORS = File.join(__dir__, 'detectors.yml')
 
@@ -75,24 +76,56 @@ module ShippedSecrets
     end
   end
 
+  # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
   def scan_tree(root, work, trufflehog:)
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
-    sources = prepare_dumps(root, dumps_dir)
+    values = Set.new
+    opaque = Set.new
+    collect = lambda do |path, value|
+      each_standalone_value(value) { |detector, line| values << [detector, line, path] }
+    end
+    sources = prepare_dumps(root, dumps_dir, opaque: opaque, &collect)
 
     exclude = File.join(work, 'exclude-binaries.txt')
-    File.write(exclude, sources.values.uniq.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
+    binaries = sources.values.uniq.reject { |path| xml_plist?(path) }
+    File.write(exclude, binaries.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
-    results.map do |result|
+    packaged = {}
+    results.each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
       origin = sources.fetch(file, file)
-      Finding.new(
-        detector: detector_name(result),
-        digest: digest(secret(result)),
-        path: origin.delete_prefix("#{root}/")
-      )
-    end.uniq
+      detector = detector_name(result)
+      value = secret(result)
+      if detector != 'DecodedShippedStrings'
+        values << [detector, value, origin]
+      elsif result['DecoderName'] == 'PLAIN'
+        # Physical text and generated dumps were checked directly. An engine
+        # result for an opaque file can come from an unpacked member.
+        next unless opaque.include?(file)
+
+        each_standalone_value(value) { |_name, line| (packaged[file] ||= Set.new) << line }
+      elsif result['DecoderName'] != 'UTF16'
+        # The engine's UTF-16 decoder joins scattered bytes (trufflesecurity/trufflehog#5611).
+        collect.call(origin, value)
+      end
+    end
+    confirm_archive_lines(packaged) { |file, line| collect.call(sources.fetch(file, file), line) }
+    consolidate_findings(values, root)
+  end
+
+  # rubocop:disable-next Metrics/CyclomaticComplexity
+  def consolidate_findings(values, root)
+    # TruffleHog's URI digest can omit a query or part of the path. Keep its
+    # existing approvals for the same HTTP credential in the same shipped file.
+    uri_credentials = values.filter_map { |name, value, path| [path, http_credential(value)] if name == 'URI' }.to_set
+    values.filter_map do |name, value, path|
+      next if name == 'URLWithCredentials' && uri_credentials.include?([path, http_credential(value)])
+      next if name == 'ZendeskShapedToken' && values.include?(['BareHexKey', value, path])
+
+      Finding.new(detector: name, digest: digest(value), path: path.delete_prefix("#{root}/"))
+    end
   end
 
   # `Raw` holds only one part of a multi-part credential, such as an OAuth client ID without its secret.
