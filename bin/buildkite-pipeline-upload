@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+
+set -e # `-u` and `pipefail` are only set after sourcing `shared-pipeline-vars`, which may not support them
+
+# Script: buildkite-pipeline-upload
+#
+# Description:
+#   Uploads a pipeline like `buildkite-agent pipeline upload`, with what our pipelines need for skipped steps to work:
+#    - sources `.buildkite/shared-pipeline-vars` first, if it exists, so the pipeline can use the variables it exports
+#    - runs `notify_skipped_steps`, so skipped steps with `even-if-skipped: true` still report their commit status
+#    - fetches the diff base, so `if_changed` also works on PRs that don't target the default branch
+#    - turns off git's rename detection, so `if_changed` sees both the old and the new path of a moved file
+#
+# Usage:
+#   buildkite-pipeline-upload [<pipeline-file>] [<upload-options>...]
+#
+# Options:
+#   -h, --help  Print usage and exit (only as the first argument).
+#
+# Arguments:
+#   <pipeline-file>      The pipeline to upload, as a path from the current directory (no lookup in `.buildkite/`).
+#                        Must come before any option. Without it, the pipeline is read from STDIN.
+#   <upload-options>...  Passed as is to `buildkite-agent pipeline upload`, and to the dry run `notify_skipped_steps` does.
+#
+# Examples:
+#   buildkite-pipeline-upload .buildkite/pipeline.yml
+#
+#   buildkite-pipeline-upload .buildkite/release.yml --replace
+#
+#   # Print the pipeline and log the statuses of its skipped steps, without uploading or reporting anything
+#   buildkite-pipeline-upload .buildkite/pipeline.yml --dry-run
+#
+#   # From a script generating its steps
+#   generate_steps | buildkite-pipeline-upload
+#
+# Returns:
+#   0 on success, non-zero if `shared-pipeline-vars`, `notify_skipped_steps` or the upload fails
+#
+# Requirements:
+#   `buildkite-agent` 3.117.0+, `git`, and Python 3 for `notify_skipped_steps`. Run it from the root of the repo, in a Buildkite job.
+
+if [[ "${1:-}" == "-h" || "${1:-}" == "--help" ]]; then
+	echo "usage: buildkite-pipeline-upload [<pipeline-file>] [<upload-options>...]"
+	exit 0
+fi
+
+if [[ -f .buildkite/shared-pipeline-vars ]]; then
+	# A sourced file shares our arguments and STDIN: keep both out of its reach
+	upload_args=("$@")
+	set --
+	# shellcheck disable=SC1091
+	source .buildkite/shared-pipeline-vars < /dev/null
+	set -- "${upload_args[@]}"
+fi
+
+set -uo pipefail
+
+# If given a pipeline file, make it the script's STDIN, so the rest only has to handle that case
+if [[ $# -gt 0 && "$1" != -* ]]; then
+	exec < "$1"
+	shift
+fi
+
+# Turn off git's rename detection, appended after any `GIT_CONFIG_*` entries already set, e.g. by a hook
+git_config_index="${GIT_CONFIG_COUNT:-0}"
+export "GIT_CONFIG_KEY_$git_config_index=diff.renames" "GIT_CONFIG_VALUE_$git_config_index=false"
+export GIT_CONFIG_COUNT=$((git_config_index + 1))
+
+# Same options for both, as the dry run of `notify_skipped_steps` has to skip the same steps as the upload
+set -- --fetch-diff-base "$@"
+notify_skipped_steps "$@" | buildkite-agent pipeline upload "$@"
