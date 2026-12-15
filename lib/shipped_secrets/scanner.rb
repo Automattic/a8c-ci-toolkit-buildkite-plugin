@@ -36,19 +36,15 @@ module ShippedSecrets
     raise ArgumentError, "Expected a .app directory: #{path}" unless File.extname(File.expand_path(path)) == '.app'
   end
 
-  # Yields the selected directory relative to the archive and returns the findings in it.
+  # Reports the selected archive contents and returns the findings in them.
   def scan_archive(archive_zip, trufflehog:, &on_root)
     Dir.mktmpdir('shipped-secrets') do |work|
-      extracted = File.join(work, 'archive')
-      Dir.mkdir(extracted)
-      if %w[.apk .aab].include?(File.extname(archive_zip).downcase)
-        on_root&.call(File.extname(archive_zip).casecmp?('.aab') ? 'Bundle modules' : 'APK contents')
-        paths = AndroidPackage.new(archive_zip, extracted).prepare
-        return scan_tree(extracted, work, trufflehog: trufflehog, android_paths: paths)
-      end
+      return scan_android(archive_zip, work, trufflehog: trufflehog, &on_root) if %w[.apk .aab].include?(File.extname(archive_zip).downcase)
 
+      extracted = File.join(work, 'archive')
       # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
       File.symlink(File.absolute_path(archive_zip), File.join(work, 'input.zip'))
+      Dir.mkdir(extracted)
       _, _, status = Open3.capture3('unzip', '-q', 'input.zip', '-d', 'archive', chdir: work)
       # Restored directory modes must permit traversal and cleanup of this private copy, even on failure.
       Find.find(extracted) do |path|
@@ -60,8 +56,6 @@ module ShippedSecrets
       root = archive_root(extracted, archive_zip, &on_root)
       scan_tree(root, work, trufflehog: trufflehog)
     end
-  rescue AndroidPackage::Error => e
-    raise "Could not scan #{archive_zip.inspect}: #{e.message}"
   end
 
   def archive_root(extracted, archive_zip)

@@ -3,22 +3,40 @@
 # Build a small APK or AAB with actual AAPT2-compiled resources.
 module AndroidFixture
   def android_package(dir, extension, token, aapt2)
+    bundle = extension == 'aab'
+    prefix = bundle ? 'feature/' : ''
+    compiled = compile_resources(dir, token, aapt2, bundle)
+    entries = compiled_entries(compiled, prefix, bundle)
+    entries[prefix + (bundle ? 'dex/classes2.dex' : 'classes2.dex')] = fixture_dex(token)
+    entries["#{prefix}lib/arm64-v8a/libdemo.so"] = "\x7fELF\0zendesk\0".b + token.encode('UTF-16LE').b
+    %w[settings.txt Settings.txt Été[1].txt].each { |name| entries[prefix + "assets/#{name}"] = "zendesk #{token}" }
+    entries["#{prefix}assets/Grün.txt".encode('IBM437').b] = "zendesk #{token}"
+    entries["#{prefix}assets/token?[prod]*.txt"] = "zendesk #{token}"
+    entries["#{prefix}assets/tokenXpanything.txt"] = 'ordinary resource'
+    entries['-x'] = "zendesk #{token}" unless bundle
+    if bundle
+      entries['BundleConfig.pb'] = ''
+      entries['BUNDLE-METADATA/build.txt'] = "zendesk #{token}"
+    end
+    write_zip(File.join(dir, "demo.#{extension}"), entries)
+  end
+
+  def compile_resources(dir, token, aapt2, bundle)
     manifest = write(dir, 'AndroidManifest.xml', '<manifest package="org.example.scanner"><application/></manifest>')
     write(dir, 'res/values/test.xml', %(<resources><string name="zendesk_token">#{token}</string></resources>))
     write(dir, 'res/xml/test.xml', %(<config zendesk="#{token}"/>))
     system(aapt2, 'compile', '--dir', 'res', '-o', 'compiled.zip', chdir: dir, exception: true)
-    bundle = extension == 'aab'
     flags = bundle ? ['--proto-format'] : []
     system(aapt2, 'link', *flags, '--manifest', manifest, '-o', 'resources.zip', 'compiled.zip', chdir: dir, exception: true)
-    if bundle
-      system(aapt2, 'optimize', '--shorten-resource-paths', '-o', 'shortened.zip', 'resources.zip', chdir: dir, exception: true)
-    end
+    system(aapt2, 'optimize', '--shorten-resource-paths', '-o', 'shortened.zip', 'resources.zip', chdir: dir, exception: true) if bundle
 
-    prefix = bundle ? 'feature/' : ''
-    entries = {}
     compiled = File.join(dir, 'linked')
     system('unzip', '-q', bundle ? 'shortened.zip' : 'resources.zip', '-d', compiled, chdir: dir, exception: true)
-    Dir.glob('**/*', base: compiled).each do |name|
+    compiled
+  end
+
+  def compiled_entries(compiled, prefix, bundle)
+    Dir.glob('**/*', base: compiled).each_with_object({}) do |name, entries|
       file = File.join(compiled, name)
       next unless File.file?(file)
 
@@ -29,18 +47,6 @@ module AndroidFixture
       end
       entries[prefix + name] = data
     end
-    entries[prefix + (bundle ? 'dex/classes2.dex' : 'classes2.dex')] = fixture_dex(token)
-    entries["#{prefix}lib/arm64-v8a/libdemo.so"] = "\x7fELF\0zendesk\0".b + token.encode('UTF-16LE').b
-    %w[settings.txt Settings.txt Été[1].txt].each { |name| entries[prefix + "assets/#{name}"] = "zendesk #{token}" }
-    entries["#{prefix}assets/Grün.txt".encode('IBM437').b] = "zendesk #{token}"
-    entries[prefix + 'assets/token?[prod]*.txt'] = "zendesk #{token}"
-    entries[prefix + 'assets/tokenXpanything.txt'] = 'ordinary resource'
-    entries['-x'] = "zendesk #{token}" unless bundle
-    if bundle
-      entries['BundleConfig.pb'] = ''
-      entries['BUNDLE-METADATA/build.txt'] = "zendesk #{token}"
-    end
-    write_zip(File.join(dir, "demo.#{extension}"), entries)
   end
 
   def fixture_dex(token)
