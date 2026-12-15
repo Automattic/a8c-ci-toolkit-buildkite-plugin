@@ -40,6 +40,8 @@ set -euo pipefail
 # Requirements:
 #   `curl`, `tar`, `install`, `uname`, and the toolkit's own `hash_file` helper.
 
+# On upgrades, compare SKIPPED_SUFFIXES in lib/shipped_secrets/archive_lines.py
+# with SkipFile and IsBinary in TruffleHog's pkg/common/vars.go.
 TRUFFLEHOG_VERSION="3.99.7"
 TRUFFLEHOG_CHECKSUM_DARWIN_ARM64="5540ef352fc88b1f580e91603689782c0107ca7d4a96c1aeb2714b3a98c766ce"
 TRUFFLEHOG_CHECKSUM_DARWIN_AMD64="6bdbc7b0aaeefcb50275036b49be1a3561b3c2e5902879300339abf9c64914c0"

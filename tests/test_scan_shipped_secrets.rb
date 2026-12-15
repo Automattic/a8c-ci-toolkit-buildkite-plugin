@@ -2,6 +2,7 @@
 # frozen_string_literal: true
 
 require 'rspec'
+require 'rubygems/package'
 require_relative 'scan_shipped_secrets/support'
 
 context 'scan_shipped_secrets building blocks' do
@@ -71,6 +72,34 @@ context 'scan_shipped_secrets building blocks' do
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
 
     expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
+  it 'keeps engine findings for unknown binary members even when a directory looks like a font' do
+    path = write_zip(File.join(dir, 'resource.zip'), { 'fonts.ttf/unknown' => "\0" * 64 })
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+
+    expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
+  it 'retains a finding when ZIP name truncation would make a text member look like a font' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    path = write_zip(File.join(dir, 'resource.zip'), { "file.ttf\0.txt" => key })
+
+    expect { |result| ShippedSecrets.confirm_archive_lines({ path => Set[key] }, &result) }.to yield_with_args(path, key)
+  end
+
+  it 'confirms complete lines alongside skipped assets in tar archives' do
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    path = File.join(dir, 'resources.tar')
+    File.open(path, 'wb') do |file|
+      Gem::Package::TarWriter.new(file) do |tar|
+        tar.add_file('icon.icns', 0o644) { |io| io.write("icns\0\0\0\x08") }
+        tar.add_file('rows.txt', 0o644) { |io| io.write("build-#{key.reverse}\n#{key}\n") }
+      end
+    end
+
+    candidates = { path => Set[key, key.reverse] }
+    expect { |result| ShippedSecrets.confirm_archive_lines(candidates, &result) }.to yield_successive_args([path, key])
   end
 
   it 'keeps standalone three-character detector keywords in a strings dump' do
@@ -527,21 +556,29 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(*keys)
   end
 
-  it 'ignores prefixed build identifiers across engine chunk boundaries' do
+  it 'ignores build and checksum fragments alongside fonts and keeps standalone keys' do
     labels = Array.new(2500) { |index| "build-#{Digest::SHA256.hexdigest("build #{index}")}" }
     app = File.join(dir, 'demo.app')
     write(app, 'labels.txt', labels.join("\n"))
     checksums = Array.new(2000) { |index| Digest::SHA512.hexdigest("public checksum #{index}") }
     pixel = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jZQAAAABJRU5ErkJggg=='.unpack1('m0')
-    write_zip(File.join(app, 'Labels.zip'), {
-                'pixel.png' => pixel,
-                'labels.txt' => ["#{'x' * 511}é", *labels].join("\n"),
-                'SHA512SUMS' => checksums.join("\n")
-              })
+    entries = {
+      'pixel.png' => pixel,
+      'labels.txt' => ["#{'x' * 511}é", *labels].join("\n"),
+      'SHA512SUMS' => checksums.join("\n")
+    }
+    write_zip(File.join(app, 'Labels.zip'), entries)
+    entries['fonts/body.TTF'] = "\x00\x01\x00\x00"
+    write_zip(File.join(app, 'WithFont.zip'), entries)
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    write_zip(File.join(app, 'WithKey.zip'), entries.merge('settings.ttf.txt' => key))
 
     output, status = scan(app, baseline: empty_baseline(dir))
 
-    expect(status.exitstatus).to eq(0), output
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/WithKey.zip",
+                              '0 approved finding(s), 1 not in the baseline.')
+    expect(output).not_to include(key)
   end
 
   it 'finds the same complete line in plain and UTF-16 resources' do

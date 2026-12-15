@@ -20,6 +20,17 @@ def timed_out(_signal, _frame):
     raise CannotConfirm
 
 
+# Match SkipFile and IsBinary in TruffleHog v3.99.7 (pkg/common/vars.go).
+# A member the engine skips must not prevent checking other members' lines.
+SKIPPED_SUFFIXES = tuple("." + ext for ext in """
+    apng avif avifs bmp dia gif icns ico jpg jpeg jxl png svg svgz tga tif tiff vsdx vsix
+    fev fsb m2a m4a mp2 mp3 snag 264 3gp avi flac flv hdv m4p mov mp4 mpg mpeg ogg qt
+    swf vob wav webm webp wmv pdf psd eot fnt fon otf ttf woff woff2 glb gltf
+    class dll jdo jks ser idx hprof exe bin so o a dylib lib obj pdb dat elf dmg iso
+    img out com sys vxd sfx bundle pyo pyc sym rlib pth pbix pbit
+""".split())
+
+
 # The engine reads ordinary binaries as bytes or skips them. Unlike an unknown
 # container, an image, font or executable cannot hide an engine-expanded member.
 RAW_SIGNATURES = (b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a",
@@ -48,7 +59,10 @@ def confirmed_lines(path, candidates):
                 if "AndroidManifest.xml" in archive.namelist():
                     raise CannotConfirm
                 for entry in archive.infolist():
-                    if not entry.is_dir():
+                    # zipfile truncates names at NUL. The engine can see a different suffix.
+                    if entry.orig_filename != entry.filename:
+                        raise CannotConfirm
+                    if not entry.is_dir() and not entry.filename.lower().endswith(SKIPPED_SUFFIXES):
                         with archive.open(entry) as member:
                             visit(member, depth + 1)
         elif header.startswith((b"\x1f\x8b", b"BZh", b"\xfd7zXZ\x00")):
@@ -58,7 +72,7 @@ def confirmed_lines(path, candidates):
         elif header[257:262] == b"ustar":
             with tarfile.open(fileobj=stream, mode="r:") as archive:
                 for entry in archive:
-                    if entry.isfile():
+                    if entry.isfile() and not entry.name.lower().endswith(SKIPPED_SUFFIXES):
                         with archive.extractfile(entry) as member:
                             visit(member, depth + 1)
         elif depth == 0:
