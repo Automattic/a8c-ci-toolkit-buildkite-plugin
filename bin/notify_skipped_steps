@@ -9,7 +9,7 @@
 #   Prefer `buildkite-pipeline-upload`, which calls this and the upload with the same options.
 #
 #   Like `buildkite-agent pipeline upload`, it reads the file as given (no lookup in `.buildkite/`) or, without one, STDIN. The file must come before any option.
-#   Give it the same options as the upload (e.g. `--git-diff-base`), so that both skip the same steps.
+#   Give it the same options as the upload (e.g. `--git-diff-base`), so that both skip the same steps. With `--dry-run`, it only logs the statuses it would report.
 #   It prints the pipeline it read, unchanged, on STDOUT, and everything else on STDERR, so it can be called before the upload:
 #     notify_skipped_steps .buildkite/pipeline.yml
 #     buildkite-agent pipeline upload .buildkite/pipeline.yml
@@ -33,6 +33,8 @@
 # Exits 0, printing the pipeline, if all went well or no step uses `even-if-skipped`; exits 1, printing nothing, on a missing file or input, a failed dry run or a marked step without a `context`.
 
 import json
+import os
+import re
 import subprocess
 import sys
 
@@ -53,6 +55,14 @@ if not source.strip():
 if 'even-if-skipped' not in source:
     sys.stdout.write(source)
     sys.exit(0)
+
+# Whether the caller's own upload is a dry run: like for the agent, the last option wins over the others and over the variable.
+# These options are kept out of our dry run below, which a `--dry-run=false` would turn into a real upload.
+DRY_RUN_OPTION = re.compile(r'--?dry-run(?:=(.*))?')
+dry_run_values = [os.environ.get('BUILDKITE_PIPELINE_UPLOAD_DRY_RUN')]
+dry_run_values += [m.group(1) or 'true' for m in map(DRY_RUN_OPTION.fullmatch, upload_options) if m]
+upload_options = [option for option in upload_options if not DRY_RUN_OPTION.fullmatch(option)]
+is_preview = dry_run_values[-1] in ('1', 't', 'T', 'true', 'TRUE', 'True')  # the values Go parses as true
 
 # `--dry-run` comes first so that a stray argument among the options, which can end their parsing, never makes this a real upload; `--format` comes last so that it wins
 dry_run = subprocess.run(['buildkite-agent', 'pipeline', 'upload', '--dry-run', *upload_options, '--format', 'json'], input=source, capture_output=True, text=True)
@@ -90,9 +100,9 @@ def skipped_steps(steps, inherited=None):
 
 skipped = list(skipped_steps(json.loads(dry_run.stdout).get('steps')))
 contexts = [c for _, _, cs in skipped for c in cs]
-print("notify_skipped_steps: statuses for skipped steps: %s" % (contexts or "none"), file=sys.stderr, flush=True)
+print("notify_skipped_steps: statuses for skipped steps%s: %s" % (" (dry run, not reported)" if is_preview else "", contexts or "none"), file=sys.stderr, flush=True)
 
-if contexts:
+if contexts and not is_preview:
     notify = [{'github_commit_status': {'context': c}} for c in contexts]
 
     # Without `--step`, this updates the running step: its entries fire when it finishes, whatever happens to the rest of the build

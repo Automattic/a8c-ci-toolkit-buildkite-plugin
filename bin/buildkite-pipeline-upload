@@ -27,6 +27,9 @@ set -e # `-u` and `pipefail` are only set after sourcing `shared-pipeline-vars`,
 #
 #   buildkite-pipeline-upload .buildkite/release.yml --replace
 #
+#   # Print the pipeline and log the statuses of its skipped steps, without uploading or reporting anything
+#   buildkite-pipeline-upload .buildkite/pipeline.yml --dry-run
+#
 #   # From a script generating its steps
 #   generate_steps | buildkite-pipeline-upload
 #

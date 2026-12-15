@@ -24,7 +24,7 @@ STUB
 chmod +x "$WORK_DIR/stub/buildkite-agent"
 export PATH="$WORK_DIR/stub:$PATH"
 export STUB_DIR="$WORK_DIR" STUB_LOG="$WORK_DIR/calls.log" STUB_DRY_RUN_JSON="$WORK_DIR/dry-run.json"
-unset PIPELINE STUB_DRY_RUN_FAILS
+unset PIPELINE STUB_DRY_RUN_FAILS BUILDKITE_PIPELINE_UPLOAD_DRY_RUN
 
 failures=0
 fail() { echo "FAIL: $1"; failures=$((failures + 1)); }
@@ -196,6 +196,31 @@ FROM_STDIN=1 run_case "Options without a file go to the dry run, and the pipelin
 assert_status 0 "exits 0"
 assert_dry_run_args "--dry-run --fetch-diff-base --format json" "the option isn't taken for a file"
 assert_stdout_is_input "printed as it was read"
+
+# The caller's own dry run: nothing is reported, and its option never reaches our dry run
+assert_preview() {
+  assert_status 0 "exits 0"
+  if [[ "$(cat "$STUB_LOG")" == "pipeline upload --dry-run --replace --format json" ]]; then pass "no call but the dry run"; else fail "no call but the dry run (calls: $(cat "$STUB_LOG"))"; fi
+  assert_stderr_has "(dry run, not reported): ['Mac Build']" "the statuses are logged"
+  assert_stdout_is_input "printed as it was read"
+}
+assert_reported() {
+  assert_status 0 "exits 0"
+  assert_dry_run_args "--dry-run --replace --format json" "our dry run stays one"
+  assert_update_equals '[{"github_commit_status": {"context": "Mac Build"}}]' "the status is attached"
+}
+for option in --dry-run -dry-run --dry-run=true --dry-run=1; do
+  run_case "$option only previews the statuses" "{\"steps\": [$MAC_BUILD]}" pipeline.yml "$option" --replace
+  assert_preview
+done
+BUILDKITE_PIPELINE_UPLOAD_DRY_RUN=true run_case "BUILDKITE_PIPELINE_UPLOAD_DRY_RUN only previews the statuses" "{\"steps\": [$MAC_BUILD]}" pipeline.yml --replace
+assert_preview
+run_case "--dry-run=false doesn't turn our dry run into an upload" "{\"steps\": [$MAC_BUILD]}" pipeline.yml --replace --dry-run=false
+assert_reported
+BUILDKITE_PIPELINE_UPLOAD_DRY_RUN=true run_case "--dry-run=false wins over the variable" "{\"steps\": [$MAC_BUILD]}" pipeline.yml --replace --dry-run=false
+assert_reported
+run_case "The last --dry-run option wins" "{\"steps\": [$MAC_BUILD]}" pipeline.yml --dry-run=false --replace --dry-run
+assert_preview
 
 run_case "A missing pipeline file is an error" '{"steps": []}' does-not-exist.yml
 assert_status 1 "exits 1"
