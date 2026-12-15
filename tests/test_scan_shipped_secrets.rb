@@ -32,6 +32,11 @@ context 'scan_shipped_secrets building blocks' do
     expect(ShippedSecrets.binary_format(write(dir, 'empty', ''))).to be_nil
   end
 
+  it 'counts distinct hex digits without regard to case' do
+    expect(ShippedSecrets.bare_hex_key?('012345aA' * 4)).to be(false)
+    expect(ShippedSecrets.bare_hex_key?('012345aB' * 4)).to be(true)
+  end
+
   it 'retains an engine finding when a packaged resource cannot be confirmed' do
     path = write(dir, 'resource.zip', "PK\x03\x04truncated")
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
@@ -427,7 +432,10 @@ context 'scan_shipped_secrets with TruffleHog' do
   it 'ignores hex that the UTF-16 decoder assembles from scattered bytes' do
     app = File.join(dir, 'demo.app')
     # Shaped like the block index at the end of a compiled asset catalog: big-endian offsets and lengths.
-    index = Array.new(40) { |i| [0x000af5e0 + (0x40 * i), 0x38].pack('N2') }.join
+    # Vary the lengths so the padding filter alone cannot make this test pass.
+    index = ShippedSecretsFixtures::FAKE_HEX_KEY.bytes.each_with_index.map do |length, i|
+      [0x000af5e0 + (0x40 * i), length].pack('N2')
+    end.join
     write(app, 'Assets.car', index)
 
     output, status = scan(app, baseline: empty_baseline(dir))
@@ -451,19 +459,26 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).not_to include(*keys)
   end
 
-  it 'finds a standalone value in an XML plist string' do
+  it 'finds a standalone value in XML plists across prologs and encodings' do
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
     app = File.join(dir, 'demo.app')
     script = 'import plistlib, sys; sys.stdout.buffer.write(plistlib.dumps({"client": sys.stdin.read()}))'
     plist, status = Open3.capture2('python3', '-I', '-c', script, stdin_data: key)
     expect(status).to be_success
     write(app, 'Settings.plist', plist)
+    xml = "<plist><string>#{key}</string></plist>"
+    write(app, 'Comment.plist', "\n<!-- <client> #{'x' * 4096} -->\n#{xml}")
+    write(app, 'Doctype.plist', "<!DOCTYPE plist>\n#{xml}")
+    write(app, 'Little.plist', "\uFEFF#{xml}".encode('UTF-16LE'))
+    write(app, 'Big.plist', "\uFEFF#{xml}".encode('UTF-16BE'))
     write(app, 'Empty.plist', '')
 
     output, status = scan(app, baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(1), output
-    expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/Settings.plist")
+    %w[Settings Comment Doctype Little Big].each do |name|
+      expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/#{name}.plist")
+    end
   end
 
   it 'retains findings in engine-decoded resources, including a dense nested ZIP' do

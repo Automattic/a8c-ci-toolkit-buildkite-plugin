@@ -1,4 +1,4 @@
-"""Decode binary plists in order. Manifest strings are text, integers refer to separate data files."""
+"""Decode plists in order. Manifest strings are text, integers refer to separate data files."""
 
 import json
 import plistlib
@@ -48,7 +48,9 @@ def dump_plist(source, directory):
     with open(source, "rb") as plist, (directory / "values.jsonl").open("w", encoding="utf-8") as manifest:
         # Allow ordinary sharing in small plists, then scale the work limit with the serialized input.
         budget = max(16 * 1024 * 1024, 32 * Path(source).stat().st_size)
-        for index, value in enumerate(plist_values(plistlib.load(plist), budget)):
+        # plistlib's auto-detection misses XML starting with whitespace, a comment or a DOCTYPE.
+        fmt = plistlib.FMT_BINARY if plist.peek(8).startswith(b"bplist00") else plistlib.FMT_XML
+        for index, value in enumerate(plist_values(plistlib.load(plist, fmt=fmt), budget)):
             if isinstance(value, bytes):
                 # Keep every reference in key order while storing shared data only once.
                 if value not in data_ids:

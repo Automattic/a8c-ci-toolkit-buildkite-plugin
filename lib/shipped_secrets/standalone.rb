@@ -1,5 +1,7 @@
 # frozen_string_literal: true
 
+require 'json'
+require 'open3'
 require 'uri'
 
 # Rules for complete shipped strings. TruffleHog evaluates its regexes on byte chunks.
@@ -57,7 +59,37 @@ module ShippedSecrets
     end
   end
 
-  def each_resource_line(path, &)
+  # Look for the declared or actual root, leaving the XML itself to plistlib.
+  def xml_plist?(path)
+    return false unless File.extname(path).downcase == '.plist'
+
+    with_resource_text(path) do |io|
+      while (prefix = io.gets('<', 4096))
+        next if prefix.strip.empty?
+        return false unless prefix.strip == '<'
+
+        tag = io.gets('>', 64).to_s
+        return tag.match?(%r{\A(?:!DOCTYPE\s+)?plist[\s>/\[]}) unless tag.start_with?('!--', '?')
+
+        skip_xml_prolog_item(io, tag)
+      end
+    end
+    false
+  end
+
+  # A comment can contain literal tags. Keep enough of the previous chunk to
+  # recognize a closing delimiter split across reads, even in a long prolog.
+  def skip_xml_prolog_item(io, part)
+    ending = part.start_with?('!--') ? '-->' : '?>'
+    until part.end_with?(ending)
+      chunk = io.gets('>', 4096)
+      break unless chunk
+
+      part = part[-2, 2].to_s + chunk
+    end
+  end
+
+  def with_resource_text(path)
     File.open(path, 'rb') do |io|
       encoding = io.set_encoding_by_bom
       unless encoding
@@ -69,7 +101,7 @@ module ShippedSecrets
         return false unless encoding
       end
       io.set_encoding(encoding, Encoding::UTF_8, invalid: :replace, undef: :replace) unless encoding == Encoding::BINARY
-      io.each_line(&)
+      yield io
       true
     end
   end

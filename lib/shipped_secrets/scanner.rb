@@ -8,7 +8,6 @@ require 'open3'
 require 'tmpdir'
 require_relative 'binary_inputs'
 require_relative 'trufflehog'
-require_relative 'standalone'
 
 # Finds credentials in what an .xcarchive, an .ipa or a built .app ships, reporting each by digest so its value never reaches the log.
 module ShippedSecrets

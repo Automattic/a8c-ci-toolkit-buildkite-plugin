@@ -2,6 +2,7 @@
 
 require 'json'
 require 'open3'
+require_relative 'standalone'
 
 # Prepare text for the detectors from shipped Apple binary formats.
 module ShippedSecrets
@@ -20,13 +21,6 @@ module ShippedSecrets
     return :binary_plist if header == 'bplist00'
 
     :xml_plist if xml_plist?(path)
-  end
-
-  def xml_plist?(path)
-    return false unless File.extname(path).downcase == '.plist'
-
-    sample = File.binread(path, 4096).to_s
-    sample.match?(/\A(?:\xef\xbb\xbf)?\s*</n) && sample.match?(%r{<plist[\s>/]}n)
   end
 
   # TruffleHog (seen on 3.99.7) misreads Mach-O files as brotli and drops them, so scan their strings instead.
@@ -75,7 +69,9 @@ module ShippedSecrets
       else
         next unless observe
 
-        text = each_resource_line(path) { |line| observe.call(path, line) }
+        text = with_resource_text(path) do |io|
+          io.each_line { |line| observe.call(path, line) }
+        end
         opaque << path unless text
       end
     end
