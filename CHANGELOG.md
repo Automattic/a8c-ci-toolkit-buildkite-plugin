@@ -38,6 +38,7 @@ _None._
 
 ### New Features
 
+- A `scan_shipped_secrets` baseline entry can approve every finding of a detector in files matching a `path` glob, with optional `except` digests, instead of a single `digest`. [#TBD]
 - `scan_shipped_secrets` accepts a macOS `.pkg` installer and scans every component it would install. [#282]
 - `scan_shipped_secrets` now also detects standalone 32- to 64-character hex values and HTTP(S) URLs with credentials before their host, such as a Sentry DSN. A build that passed with 8.2.0 can fail until its baseline approves the new findings. [#279]
 

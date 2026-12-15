@@ -90,6 +90,8 @@ The toolkit checks complete text lines and strings extracted from Mach-O files a
 
 The Zendesk-shaped detector is a heuristic. A finding can be a symbol or a build identifier. Approve an exact detector and digest only after identifying the value and recording why it is safe to ship. When upgrading the toolkit or TruffleHog, rescan representative release artifacts against the existing baseline and review changes before updating approvals.
 
+A file can hold many credential-shaped values that are not credentials, such as a list of record IDs. Rather than one entry per value, a `path` entry approves every finding of its detector in files matching a glob, where `**/` matches any directories so one pattern covers the archive, the `.ipa` and the `.pkg`. The scan reports how many findings each `path` entry approved. A `path` entry is a blind spot: a real key added to that file passes. Use one only after the app's team confirms what the file holds, and list in `except` the digests of credentials the file must never contain, such as the app's own keys. A digest entry still approves its value anywhere, including in a file where a `path` entry excepts it.
+
 ## Checking changed files
 
 [`pr_changed_files`](bin/pr_changed_files) checks a Buildkite PR against its merge base.

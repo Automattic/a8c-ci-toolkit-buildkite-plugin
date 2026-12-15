@@ -144,16 +144,72 @@ context 'scan_shipped_secrets building blocks' do
   it 'loads a quoted all-digit digest' do
     baseline = write(dir, 'baseline.yml', "- detector: X\n  digest: '1234567890123456'\n  reason: Quoted.\n")
 
-    expect(ShippedSecrets.load_baseline(baseline)).to eq(Set[%w[X 1234567890123456]])
+    expect(ShippedSecrets.load_baseline(baseline).digests).to eq(Set[%w[X 1234567890123456]])
   end
 
   it 'approves a finding only when both detector and digest match' do
-    baseline = Set[%w[ZendeskShapedToken abc]]
+    baseline = ShippedSecrets::Baseline.new(digests: Set[%w[ZendeskShapedToken abc]], path_rules: [])
     finding = ->(detector, digest) { ShippedSecrets::Finding.new(detector: detector, digest: digest, path: 'x') }
 
     expect(ShippedSecrets.approved?(finding.call('ZendeskShapedToken', 'abc'), baseline)).to be true
     expect(ShippedSecrets.approved?(finding.call('ZendeskShapedToken', 'def'), baseline)).to be false
     expect(ShippedSecrets.approved?(finding.call('Other', 'abc'), baseline)).to be false
+  end
+
+  context 'with path entries' do
+    let(:excepted) { 'aaaaaaaaaaaaaaaa' }
+    let(:baseline) do
+      ShippedSecrets.load_baseline(write(dir, 'baseline.yml', <<~YAML))
+        - detector: BareHexKey
+          path: "**/DOCore.framework/RestrictedEntryIDs.plist"
+          except: ["#{excepted}"]
+          reason: Entry IDs.
+      YAML
+    end
+    let(:finding) do
+      lambda do |path, detector: 'BareHexKey', digest: 'bbbbbbbbbbbbbbbb'|
+        ShippedSecrets::Finding.new(detector: detector, digest: digest, path: path)
+      end
+    end
+
+    it 'approves the detector in the matching file wherever the input puts it' do
+      %w[
+        Applications/Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist
+        Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist
+        component.pkg/Payload/Applications/Demo.app/Contents/Frameworks/DOCore.framework/RestrictedEntryIDs.plist
+      ].each do |path|
+        expect(ShippedSecrets.approved?(finding.call(path), baseline)).to be(true), path
+      end
+    end
+
+    it 'keeps other detectors, other files and excepted digests unapproved' do
+      path = 'Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist'
+
+      expect(ShippedSecrets.approved?(finding.call(path, detector: 'URLWithCredentials'), baseline)).to be false
+      expect(ShippedSecrets.approved?(finding.call('Demo.app/Frameworks/DOCore.framework/Other.plist'), baseline)).to be false
+      expect(ShippedSecrets.approved?(finding.call(path, digest: excepted), baseline)).to be false
+    end
+
+    it 'lets a digest entry approve a value its path entry excepts' do
+      baseline.digests << ['BareHexKey', excepted]
+      path = 'Demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.plist'
+
+      expect(ShippedSecrets.approving_rule(finding.call(path, digest: excepted), baseline)).to eq(:digest)
+    end
+
+    it 'refuses an entry with both a digest and a path' do
+      entry = "- detector: X\n  digest: aaaaaaaaaaaaaaaa\n  path: '**/x'\n  reason: Both.\n"
+
+      expect { ShippedSecrets.load_baseline(write(dir, 'both.yml', entry)) }.to raise_error(ArgumentError, /either a digest or a path/)
+    end
+
+    it 'refuses except on a digest entry and malformed except digests' do
+      on_digest = "- detector: X\n  digest: aaaaaaaaaaaaaaaa\n  except: [bbbbbbbbbbbbbbbb]\n  reason: Except.\n"
+      malformed = "- detector: X\n  path: '**/x'\n  except: [nope]\n  reason: Malformed.\n"
+
+      expect { ShippedSecrets.load_baseline(write(dir, 'on_digest.yml', on_digest)) }.to raise_error(ArgumentError, /only applies to a path entry/)
+      expect { ShippedSecrets.load_baseline(write(dir, 'malformed.yml', malformed)) }.to raise_error(ArgumentError, /16 hex characters/)
+    end
   end
 end
 
@@ -423,6 +479,30 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(status.exitstatus).to eq(1), output
     expect(output).to include("UNAPPROVED  ZendeskShapedToken  #{token_digest}  Applications/demo.app/demo")
     expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
+  end
+
+  it 'approves a file of IDs by path, reports the count, and still fails on an excepted value' do
+    ids = (1..40).map { |n| Digest::SHA256.hexdigest("synthetic entry id #{n}")[0, 32] }
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    ipa = write_zip(File.join(dir, 'demo.ipa'), {
+                      'Payload/demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.txt' => "#{(ids + [key]).join("\n")}\n",
+                      'Payload/demo.app/config.txt' => "#{ids.first}\n"
+                    })
+    baseline = write(dir, 'baseline.yml', <<~YAML)
+      - detector: BareHexKey
+        path: "**/DOCore.framework/RestrictedEntryIDs.txt"
+        except: ["#{ShippedSecrets.digest(key)}"]
+        reason: Entry IDs.
+    YAML
+
+    output, status = scan(ipa, baseline: baseline)
+
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include('40 approved finding(s), 2 not in the baseline.',
+                              '  approved    40 BareHexKey finding(s) by path **/DOCore.framework/RestrictedEntryIDs.txt',
+                              "UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/Frameworks/DOCore.framework/RestrictedEntryIDs.txt",
+                              "UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(ids.first)}  demo.app/config.txt")
+    expect(output).not_to include(key)
   end
 
   context 'with a .pkg installer' do

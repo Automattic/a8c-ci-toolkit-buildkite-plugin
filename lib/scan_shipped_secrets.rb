@@ -60,10 +60,16 @@ rescue StandardError => e
   exit 2
 end
 
-approved, unapproved = findings.partition { |finding| ShippedSecrets.approved?(finding, baseline) }
+by_rule = findings.group_by { |finding| ShippedSecrets.approving_rule(finding, baseline) }
+unapproved = by_rule.fetch(nil, [])
+approved_count = findings.size - unapproved.size
 
-puts "#{approved.size} approved finding(s), #{unapproved.size} not in the baseline."
-approved.each { |finding| puts "  approved    #{finding}" }
+puts "#{approved_count} approved finding(s), #{unapproved.size} not in the baseline."
+by_rule.fetch(:digest, []).each { |finding| puts "  approved    #{finding}" }
+# A path rule can approve hundreds of findings, so report it by count.
+baseline.path_rules.each do |rule|
+  puts "  approved    #{by_rule.fetch(rule, []).size} #{rule.detector} finding(s) by path #{rule.path}"
+end
 unapproved.each { |finding| puts "  UNAPPROVED  #{finding}" }
 
 if unapproved.any?
