@@ -15,7 +15,7 @@ mkdir -p "$WORK_DIR/stub"
 cat > "$WORK_DIR/stub/buildkite-agent" <<'STUB'
 #!/usr/bin/env bash
 case "$1 ${2:-}" in
-  "pipeline upload") echo "dry-run" >> "$STUB_LOG"; cat > /dev/null; [[ -z "${STUB_DRY_RUN_FAILS:-}" ]] || { echo "stub: dry run failed" >&2; exit 1; }; cat "$STUB_DRY_RUN_JSON" ;;
+  "pipeline upload") echo "$*" >> "$STUB_LOG"; cat > /dev/null; [[ -z "${STUB_DRY_RUN_FAILS:-}" ]] || { echo "stub: dry run failed" >&2; exit 1; }; cat "$STUB_DRY_RUN_JSON" ;;
   "step update") echo "$*" >> "$STUB_LOG"; echo "$4" > "$STUB_DIR/step-update.json"; echo "stub noise on stdout" ;;
   "annotate "*|"annotate") echo "$*" >> "$STUB_LOG"; cat > "$STUB_DIR/annotation.md"; echo "stub noise on stdout" ;;
   *) echo "unexpected buildkite-agent call: $*" >&2; exit 1 ;;
@@ -46,7 +46,7 @@ run_case() {
   printf '%s' "${PIPELINE_YML:-$PIPELINE_WITH_MARKER}" > "$WORK_DIR/pipeline.yml"
   status=0
   if [[ -n "${FROM_STDIN:-}" ]]; then
-    (cd "$WORK_DIR" && "$SCRIPT" < "${STDIN_FILE:-pipeline.yml}") > "$WORK_DIR/stdout.txt" 2> "$WORK_DIR/stderr.log" || status=$?
+    (cd "$WORK_DIR" && "$SCRIPT" "$@" < "${STDIN_FILE:-pipeline.yml}") > "$WORK_DIR/stdout.txt" 2> "$WORK_DIR/stderr.log" || status=$?
   else
     (cd "$WORK_DIR" && "$SCRIPT" "$@") > "$WORK_DIR/stdout.txt" 2> "$WORK_DIR/stderr.log" || status=$?
   fi
@@ -65,6 +65,9 @@ assert_update_equals() {
 }
 assert_annotation_has() {
   if grep -qF -- "$1" "$WORK_DIR/annotation.md" 2>/dev/null; then pass "$2"; else fail "$2 (annotation: $(cat "$WORK_DIR/annotation.md" 2>/dev/null || true))"; fi
+}
+assert_dry_run_args() {
+  if grep -qxF -- "pipeline upload $1" "$STUB_LOG"; then pass "$2"; else fail "$2 (calls: $(cat "$STUB_LOG"))"; fi
 }
 assert_stdout_is_input() {
   if cmp -s "$WORK_DIR/pipeline.yml" "$WORK_DIR/stdout.txt"; then pass "$1"; else fail "$1 (stdout: $(cat "$WORK_DIR/stdout.txt"))"; fi
@@ -183,6 +186,16 @@ assert_stdout_is_input "printed as it was read"
 FROM_STDIN=1 STDIN_FILE=/dev/null run_case "Empty STDIN is an error, not an empty pipeline to upload" '{"steps": []}'
 assert_status 1 "exits 1"
 assert_stdout_empty "nothing is printed to upload"
+
+run_case "The options after the file go to the dry run" "{\"steps\": [$MAC_BUILD]}" pipeline.yml --fetch-diff-base --git-diff-base origin/main
+assert_status 0 "exits 0"
+assert_dry_run_args "--dry-run --fetch-diff-base --git-diff-base origin/main --format json" "between --dry-run and --format json"
+assert_stdout_is_input "printed as it was read"
+
+FROM_STDIN=1 run_case "Options without a file go to the dry run, and the pipeline is read from STDIN" "{\"steps\": [$MAC_BUILD]}" --fetch-diff-base
+assert_status 0 "exits 0"
+assert_dry_run_args "--dry-run --fetch-diff-base --format json" "the option isn't taken for a file"
+assert_stdout_is_input "printed as it was read"
 
 run_case "A missing pipeline file is an error" '{"steps": []}' does-not-exist.yml
 assert_status 1 "exits 1"

@@ -4,9 +4,12 @@
 # Also posts an annotation listing the skipped steps and why they were skipped.
 #
 # Usage:
-#   notify_skipped_steps [pipeline file]
+#   notify_skipped_steps [pipeline file] [upload options...]
 #
-#   Like `buildkite-agent pipeline upload`, it reads the file as given (no lookup in `.buildkite/`) or, without an argument, STDIN.
+#   Prefer `buildkite-pipeline-upload`, which calls this and the upload with the same options.
+#
+#   Like `buildkite-agent pipeline upload`, it reads the file as given (no lookup in `.buildkite/`) or, without one, STDIN. The file must come before any option.
+#   Give it the same options as the upload (e.g. `--git-diff-base`), so that both skip the same steps.
 #   It prints the pipeline it read, unchanged, on STDOUT, and everything else on STDERR, so it can be called before the upload:
 #     notify_skipped_steps .buildkite/pipeline.yml
 #     buildkite-agent pipeline upload .buildkite/pipeline.yml
@@ -33,17 +36,17 @@ import json
 import subprocess
 import sys
 
-args = sys.argv[1:]
-if args:
+upload_options = sys.argv[1:]
+if upload_options and not upload_options[0].startswith('-'):
     try:
-        with open(args[0]) as f:
+        with open(upload_options.pop(0)) as f:
             source = f.read()
     except OSError as error:
         sys.exit("notify_skipped_steps: cannot read the pipeline file: %s" % error)
 elif not sys.stdin.isatty():
     source = sys.stdin.read()
 else:
-    sys.exit("usage: notify_skipped_steps [pipeline file] (reads STDIN without a file)")
+    sys.exit("usage: notify_skipped_steps [pipeline file] [upload options...] (reads STDIN without a file)")
 if not source.strip():
     sys.exit("notify_skipped_steps: the pipeline is empty")
 
@@ -51,7 +54,8 @@ if 'even-if-skipped' not in source:
     sys.stdout.write(source)
     sys.exit(0)
 
-dry_run = subprocess.run(['buildkite-agent', 'pipeline', 'upload', '--dry-run', '--format', 'json'], input=source, capture_output=True, text=True)
+# `--dry-run` comes first so that a stray argument among the options, which can end their parsing, never makes this a real upload; `--format` comes last so that it wins
+dry_run = subprocess.run(['buildkite-agent', 'pipeline', 'upload', '--dry-run', *upload_options, '--format', 'json'], input=source, capture_output=True, text=True)
 sys.stderr.write(dry_run.stderr)
 if dry_run.returncode != 0:
     sys.exit("buildkite-agent pipeline upload --dry-run failed")

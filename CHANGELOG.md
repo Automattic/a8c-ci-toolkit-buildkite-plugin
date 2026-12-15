@@ -39,6 +39,7 @@ _None._
 ### New Features
 
 - Add `buildkite-pipeline-upload` command. [#284]
+- `notify_skipped_steps` accepts the options of `buildkite-agent pipeline upload`, for its dry run. [#284]
 
 ### Bug Fixes
 

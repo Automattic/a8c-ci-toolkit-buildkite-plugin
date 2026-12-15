@@ -6,7 +6,7 @@
 SCRIPT="$BATS_TEST_DIRNAME/../bin/buildkite-pipeline-upload"
 
 setup() {
-	unset BUILDKITE_FETCH_DIFF_BASE GIT_CONFIG_COUNT FROM_VARS
+	unset GIT_CONFIG_COUNT FROM_VARS
 
 	TEST_DIR="$(mktemp -d)"
 	export TEST_DIR
@@ -15,6 +15,7 @@ setup() {
 	cat > "$TEST_DIR/bin/notify_skipped_steps" <<-'STUB'
 		#!/usr/bin/env bash
 		env > "$TEST_DIR/notify.env"
+		printf '[%s]' "$@" > "$TEST_DIR/notify.args"
 		[[ -z "${NOTIFY_FAILS:-}" ]] || exit 1
 		cat
 	STUB
@@ -40,11 +41,12 @@ assert_uploaded() {
 	[ "$(cat "$TEST_DIR/agent.stdin")" = "$1" ]
 }
 
-assert_agent_args() {
-	[ "$(cat "$TEST_DIR/agent.args")" = "$1" ]
+# `notify_skipped_steps` and the upload must get the same options and variables, or they could disagree on the steps to skip
+assert_options() {
+	[ "$(cat "$TEST_DIR/notify.args")" = "$1" ]
+	[ "$(cat "$TEST_DIR/agent.args")" = "[pipeline][upload]$1" ]
 }
 
-# Both the dry run and the upload must get the variable, or they could disagree on the steps to skip
 assert_env() {
 	grep -qxF -- "$1" "$TEST_DIR/notify.env"
 	grep -qxF -- "$1" "$TEST_DIR/agent.env"
@@ -61,28 +63,28 @@ assert_env() {
 	run "$SCRIPT" .buildkite/pipeline.yml
 	[ "$status" -eq 0 ]
 	assert_uploaded "steps: [from-file]"
-	assert_agent_args "[pipeline][upload]"
+	assert_options "[--fetch-diff-base]"
 }
 
 @test "uploads STDIN without a file" {
 	run bash -c 'echo "steps: [from-stdin]" | "$1"' _ "$SCRIPT"
 	[ "$status" -eq 0 ]
 	assert_uploaded "steps: [from-stdin]"
-	assert_agent_args "[pipeline][upload]"
+	assert_options "[--fetch-diff-base]"
 }
 
 @test "passes the other arguments through, with a file" {
 	run "$SCRIPT" .buildkite/pipeline.yml --replace --job "some id"
 	[ "$status" -eq 0 ]
 	assert_uploaded "steps: [from-file]"
-	assert_agent_args "[pipeline][upload][--replace][--job][some id]"
+	assert_options "[--fetch-diff-base][--replace][--job][some id]"
 }
 
 @test "passes the other arguments through, with STDIN" {
 	run bash -c 'echo "steps: [from-stdin]" | "$1" --replace' _ "$SCRIPT"
 	[ "$status" -eq 0 ]
 	assert_uploaded "steps: [from-stdin]"
-	assert_agent_args "[pipeline][upload][--replace]"
+	assert_options "[--fetch-diff-base][--replace]"
 }
 
 @test "a missing file fails without uploading" {
@@ -111,7 +113,7 @@ assert_env() {
 	run bash -c 'echo "steps: [from-stdin]" | "$1" --replace' _ "$SCRIPT"
 	[ "$status" -eq 0 ]
 	assert_uploaded "steps: [from-stdin]"
-	assert_agent_args "[pipeline][upload][--replace]"
+	assert_options "[--fetch-diff-base][--replace]"
 	assert_env "FROM_VARS=0"
 }
 
@@ -122,10 +124,9 @@ assert_env() {
 	[ ! -e "$TEST_DIR/agent.args" ]
 }
 
-@test "the diff base is fetched and renames are off, for the dry run and the upload" {
+@test "renames are off, for the dry run and the upload" {
 	run "$SCRIPT" .buildkite/pipeline.yml
 	[ "$status" -eq 0 ]
-	assert_env "BUILDKITE_FETCH_DIFF_BASE=true"
 	assert_env "GIT_CONFIG_COUNT=1"
 	assert_env "GIT_CONFIG_KEY_0=diff.renames"
 	assert_env "GIT_CONFIG_VALUE_0=false"
