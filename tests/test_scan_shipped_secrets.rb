@@ -37,6 +37,35 @@ context 'scan_shipped_secrets building blocks' do
     expect(ShippedSecrets.bare_hex_key?('012345aB' * 4)).to be(true)
   end
 
+  it 'ignores duplicate decoded fragments in either order and keeps HTML-only matches elsewhere' do
+    app = File.join(File.realpath(dir), 'demo.app')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    text = write(app, 'build.txt', "build-#{key}")
+    html = write(app, 'index.html', "<div>#{key}</div>")
+    both = write(app, 'both.html', "build-#{key}\n<div>#{key}</div>")
+    result = lambda do |path, decoder, line = 1|
+      { DetectorName: 'CustomRegex', ExtraData: { name: 'DecodedShippedStrings' }, Raw: key,
+        DecoderName: decoder, SourceMetadata: { Data: { Filesystem: { file: path, line: line } } } }.to_json
+    end
+
+    rows = [result.call(text, 'PLAIN'), result.call(text, 'HTML'), result.call(html, 'HTML'),
+            result.call(both, 'PLAIN'), result.call(both, 'HTML', 2)]
+    [rows, rows.reverse].each do |results|
+      trufflehog = stub_trufflehog(dir, <<~SH)
+        echo "$@" | grep -q -- '--deduplication-cache-size=0' || exit 1
+        cat <<'JSON'
+        #{results.join("\n")}
+        JSON
+      SH
+      output, status = scan(app, baseline: empty_baseline(dir), trufflehog: trufflehog)
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/index.html",
+                                "BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/both.html")
+      expect(output).not_to include('demo.app/build.txt')
+    end
+  end
+
   it 'retains an engine finding when a packaged resource cannot be confirmed' do
     path = write(dir, 'resource.zip', "PK\x03\x04truncated")
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
