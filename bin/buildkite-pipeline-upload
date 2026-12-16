@@ -50,6 +50,7 @@ if [[ -f .buildkite/shared-pipeline-vars ]]; then
 	set --
 	# shellcheck disable=SC1091
 	source .buildkite/shared-pipeline-vars < /dev/null
+	set +u # In case the file set it: before Bash 4.4, it makes expanding an empty array an error
 	set -- "${upload_args[@]}"
 fi
 
