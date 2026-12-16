@@ -87,7 +87,7 @@ module ShippedSecrets
     collect = lambda do |path, value|
       each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
-    paths = android&.prepare(&collect) || shipped_files(root).to_h { |file| [file, file.delete_prefix("#{root}/").scrub] }
+    paths = android&.prepare(&collect) || shipped_files(root).to_h { |file| [file, trufflehog_path(file.delete_prefix("#{root}/"))] }
     sources = prepare_dumps(root, dumps_dir, opaque: opaque, files: paths.keys, android: !android.nil?) do |file, value|
       collect.call(paths.fetch(file), value)
     end
@@ -98,11 +98,12 @@ module ShippedSecrets
 
     # A generated dump and its source share the same shipped path in findings and diagnostics.
     sources.each { |dump, source| paths[dump] = paths.fetch(source) }
-    paths.transform_keys! { |file| trufflehog_path(file) } unless android
+    aliases = android ? {} : normalize_engine_paths(paths, opaque, work)
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, paths: paths)
     packaged = {}
     results.each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
+      file = aliases.fetch(file, file)
       origin = paths.fetch(file) { raise 'TruffleHog reported a finding outside the scan inputs' }
       detector = detector_name(result)
       value = secret(result)
@@ -134,15 +135,5 @@ module ShippedSecrets
 
       Finding.new(detector: name, digest: digest(value), path: path)
     end
-  end
-
-  # `Raw` holds only one part of a multi-part credential, such as an OAuth client ID without its secret.
-  def secret(result)
-    raw_v2 = result['RawV2']
-    raw_v2.is_a?(String) && !raw_v2.empty? ? raw_v2 : result.fetch('Raw')
-  end
-
-  def detector_name(result)
-    result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
   end
 end

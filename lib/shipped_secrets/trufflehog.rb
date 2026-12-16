@@ -15,6 +15,27 @@ module ShippedSecrets
     file.scrub("\0").gsub(/\0+/, '❗')
   end
 
+  # Never apply a path approval if the engine cannot distinguish two filenames.
+  def normalize_engine_paths(paths, opaque, work)
+    count = paths.size
+    paths.transform_keys! { |file| trufflehog_path(file) }
+    raise 'Ambiguous filenames after TruffleHog path conversion' unless paths.size == count
+
+    # Archive confirmation reopens the file via JSON. A private symlink lets
+    # the helper read the real filename even when it contains invalid UTF-8.
+    aliases = {}
+    opaque.map! do |file|
+      next file if file.valid_encoding?
+
+      name = trufflehog_path(file)
+      link = File.join(work, "archive-#{aliases.size}")
+      File.symlink(file, link)
+      paths[link] = paths.fetch(name)
+      aliases[name] = link
+    end
+    aliases
+  end
+
   def run_trufflehog(trufflehog, root, dumps_dir, exclude:, paths:)
     command = [
       trufflehog, 'filesystem', root, dumps_dir,
@@ -36,6 +57,16 @@ module ShippedSecrets
       raise 'TruffleHog printed a line that is not a JSON result; its output format may have changed'
     end
     prefer_plain_blocks(results)
+  end
+
+  # `Raw` holds only one part of a multi-part credential, such as an OAuth client ID without its secret.
+  def secret(result)
+    raw_v2 = result['RawV2']
+    raw_v2.is_a?(String) && !raw_v2.empty? ? raw_v2 : result.fetch('Raw')
+  end
+
+  def detector_name(result)
+    result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
   end
 
   # HTML can repeat a plain block cut off at a chunk boundary. Only the plain

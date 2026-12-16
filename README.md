@@ -81,6 +81,8 @@ DEX scanning reads literals and printable byte sequences. A detector that needs 
 scan_shipped_secrets --baseline .buildkite/shipped-secrets-baseline.yml app-release.apk app-release.aab
 ```
 
+When scanning several inputs, the report groups findings by input. Path rules match the path inside each package and apply to every input. Prefer a digest for a specific value, especially in DEX files or resources whose names can change between builds.
+
 To investigate a finding, start with the reported path in your own build and trace the resource or build setting back to its source. For a single-part string in a plist, hash a candidate field locally. This example reads the file directly and prints only the digest. Substitute your file path and field name, then compare the result with the finding.
 
 ```sh

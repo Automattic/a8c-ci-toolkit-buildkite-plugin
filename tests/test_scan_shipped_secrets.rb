@@ -461,7 +461,37 @@ context 'scan_shipped_secrets with TruffleHog' do
     output, status = scan(archive, baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(1), output
-    expect(output).to include("ZendeskShapedToken  #{token_digest}  Demo.app/Gr")
+    path = 'Demo.app/Gr❗e.txt'
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  #{path}")
+
+    rule = { 'detector' => 'ZendeskShapedToken', 'path' => path, 'reason' => 'Legacy fixture.' }
+    output, status = scan(archive, baseline: write(dir, 'approved.yml', [rule].to_yaml))
+    expect(status.exitstatus).to eq(0), output
+    expect(output).to include("1 ZendeskShapedToken finding(s) by path #{path}")
+  end
+
+  it 'confirms complete lines inside nested archives with legacy ZIP filenames' do
+    skip 'macOS cannot extract invalid UTF-8 filenames' if RUBY_PLATFORM.include?('darwin')
+    key = ShippedSecretsFixtures::FAKE_HEX_KEY
+    nested = write_zip(File.join(dir, 'nested.zip'), { 'config.txt' => key })
+    path = 'Payload/Demo.app/Grüße.zip'.encode('IBM437').b
+    archive = write_zip(File.join(dir, 'legacy.ipa'), { path => File.binread(nested) })
+
+    output, status = scan(archive, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include("BareHexKey  #{ShippedSecrets.digest(key)}  Demo.app/Gr❗e.zip")
+    expect(output).not_to include(key)
+  end
+
+  it 'rejects ambiguous legacy ZIP filenames before applying path approvals' do
+    skip 'macOS cannot extract invalid UTF-8 filenames' if RUBY_PLATFORM.include?('darwin')
+    entries = %w[Grüße Größe].to_h do |name|
+      ["Payload/Demo.app/#{name}.txt".encode('IBM437').b, "zendesk #{ShippedSecretsFixtures::FAKE_TOKEN}"]
+    end
+    output, status = scan(write_zip(File.join(dir, 'legacy.ipa'), entries), baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Ambiguous filenames')
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
   end
 
   it 'reports UTF-8 app and archive paths under a C locale' do
@@ -1119,6 +1149,23 @@ context 'scan_shipped_secrets on Android' do
     expect(output).to include('Duplicate Android package entry')
   end
 
+  it 'reports an unsupported DEX version without exposing its contents' do
+    package = write_zip(File.join(dir, 'future.apk'), { 'AndroidManifest.xml' => '', 'classes.dex' => "dex\n041\0private-data" })
+    output, status = scan_with_stub_aapt2(package)
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('classes.dex', 'Unsupported DEX version')
+    expect(output).not_to include('private-data')
+  end
+
+  it 'fails closed on an encrypted APK entry' do
+    write(dir, 'AndroidManifest.xml', 'private-data')
+    system('zip', '-q', '-P', 'public-test-fixture', 'locked.apk', 'AndroidManifest.xml', chdir: dir, exception: true)
+    output, status = scan_with_stub_aapt2(File.join(dir, 'locked.apk'))
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Invalid ZIP entry contents')
+    expect(output).not_to include('private-data')
+  end
+
   it 'attributes equal-sized entries in central-directory order and skips store-only bundle metadata' do
     entries = {
       'BundleConfig.pb' => '', '-x' => 'metadata', 'a\\b' => 'root metadata', 'base/a[1]*.pb' => 'module descriptor',
@@ -1190,6 +1237,32 @@ context 'scan_shipped_secrets on Android' do
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('aapt2 dump xmlstrings failed', 'AndroidManifest.xml')
     expect(output).not_to include('private-pool-value', 'raw-resource-content')
+  end
+
+  it 'groups identical internal paths by APK and keeps path approvals relative to each APK' do
+    skip 'trufflehog is not installed' unless trufflehog_available?
+    aapt2 = ShippedSecrets.find_aapt2
+    skip 'aapt2 is not installed' unless aapt2 || ENV['ANDROID_SCANNER_REQUIRED']
+    expect(aapt2).not_to be_nil
+
+    compiled = compile_resources(dir, ShippedSecretsFixtures::FAKE_TOKEN, aapt2, false)
+    manifest = File.binread(File.join(compiled, 'AndroidManifest.xml'))
+    keys = %w[first second].map { |name| Digest::SHA256.hexdigest(name) }
+    packages = keys.each_with_index.map do |key, index|
+      write_zip(File.join(dir, "app #{index}.apk"), { 'AndroidManifest.xml' => manifest, 'assets/config.txt' => key })
+    end
+    rule = { 'detector' => 'BareHexKey', 'path' => 'AndroidManifest.xml', 'reason' => 'Fixture.' }
+    output, status = scan(*packages, baseline: write(dir, 'approved.yml', [rule].to_yaml))
+    expect(status.exitstatus).to eq(1), output
+    expect(output).to include('2 approved finding(s), 4 not in the baseline.')
+    reports = output.split('Findings for ').drop(1)
+    expect(reports.size).to eq(packages.size)
+    packages.each_with_index do |package, index|
+      expect(reports[index]).to start_with(package.inspect)
+      expect(reports[index]).to include('1 BareHexKey finding(s) by path AndroidManifest.xml',
+                                        "UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(keys[index])}  assets/config.txt",
+                                        'UNAPPROVED  URLWithCredentials')
+    end
   end
 
   %w[apk aab].each do |ext|
