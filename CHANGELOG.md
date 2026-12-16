@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-_None._
+- `buildkite-pipeline-upload` works without arguments on Bash older than 4.4 when `shared-pipeline-vars` sets `-u`. [#287]
 
 ### Internal Changes
 
