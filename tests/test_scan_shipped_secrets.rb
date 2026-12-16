@@ -1067,8 +1067,8 @@ context 'scan_shipped_secrets on Android' do
   let(:dir) { Dir.mktmpdir }
   after { FileUtils.remove_entry(dir) }
 
-  def scan_with_stub_aapt2(package)
-    aapt2 = write(dir, 'aapt2', "#!/bin/sh\necho raw-resource-content >&2\nexit 1\n")
+  def scan_with_stub_aapt2(package, command = 'exit 1')
+    aapt2 = write(dir, 'aapt2', "#!/bin/sh\necho raw-resource-content >&2\n#{command}\n")
     File.chmod(0o755, aapt2)
     env = { 'PATH' => "#{dir}:#{ENV.fetch('PATH')}", 'ANDROID_HOME' => nil, 'ANDROID_SDK_ROOT' => nil }
     Open3.capture2e(env, ShippedSecretsFixtures::BIN, '--trufflehog', 'trufflehog', '--baseline', empty_baseline(dir), package)
@@ -1179,6 +1179,19 @@ context 'scan_shipped_secrets on Android' do
     expect(output).not_to include('raw-resource-content')
   end
 
+  it 'fails closed when the XML tree succeeds but the string pool is incomplete' do
+    package = write_zip(File.join(dir, 'bad.apk'), { 'AndroidManifest.xml' => 'manifest' })
+    output, status = scan_with_stub_aapt2(package, <<~SH)
+      if [ "$2" = xmlstrings ]; then
+        echo 'String pool of 2 unique UTF-8 non-sorted strings, 2 entries and 0 styles using 64 bytes:'
+        echo 'String #0 : private-pool-value'
+      fi
+    SH
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('aapt2 dump xmlstrings failed', 'AndroidManifest.xml')
+    expect(output).not_to include('private-pool-value', 'raw-resource-content')
+  end
+
   %w[apk aab].each do |ext|
     it "finds credentials in DEX, resources, XML, assets and native code in an #{ext.upcase}" do
       skip 'trufflehog is not installed' unless trufflehog_available?
@@ -1202,18 +1215,29 @@ context 'scan_shipped_secrets on Android' do
       paths.each { |path| expect(output).to include("ZendeskShapedToken  #{digest}  #{prefix}#{path}") }
       expect(output).to include("Stripe  #{stripe_digest}  #{dex}", "BareHexKey  #{hex_digest}  #{dex}")
       expect(output).not_to include("ZendeskShapedToken  #{digest}  #{dex}")
-      xml_path = ext == 'aab' ? %r{feature/res/[^/]+\.xml$} : %r{res/xml/test\.xml$}
-      expect(output).to match(/^  UNAPPROVED  ZendeskShapedToken  #{digest}  #{xml_path}/)
-      expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN, 'BUNDLE-METADATA', 'tokenXpanything.txt')
+      xml_path = output[/^  UNAPPROVED  ZendeskShapedToken  #{digest}  (.+\.xml)$/, 1]
+      expect(xml_path).to match(ext == 'aab' ? %r{\Afeature/res/[^/]+\.xml\z} : %r{\Ares/xml/test\.xml\z})
+      expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN, AndroidFixture::RESOURCE_KEY, 'BUNDLE-METADATA', 'tokenXpanything.txt')
 
-      entries = [['ZendeskShapedToken', digest], ['Stripe', stripe_digest]].map do |detector, approved_digest|
+      resources = if ext == 'aab'
+                    ['base/manifest/AndroidManifest.xml', 'feature/manifest/AndroidManifest.xml', 'feature/resources.pb', xml_path]
+                  else
+                    ['AndroidManifest.xml', 'resources.arsc', xml_path]
+                  end
+      standalone = [['BareHexKey', ShippedSecrets.digest(AndroidFixture::RESOURCE_KEY)], ['URLWithCredentials', ShippedSecrets.digest(AndroidFixture::RESOURCE_URL)]]
+      standalone.each do |detector, hash|
+        expect(output.scan(/^  UNAPPROVED  #{detector}  #{hash}  (.+)$/).flatten).to match_array(resources)
+      end
+
+      entries = (standalone + [['ZendeskShapedToken', digest], ['Stripe', stripe_digest]]).map do |detector, approved_digest|
         { 'detector' => detector, 'digest' => approved_digest, 'reason' => 'Synthetic fixture.' }
       end
       entries << { 'detector' => 'BareHexKey', 'path' => dex, 'reason' => 'Synthetic DEX fixture.' }
       baseline = write(dir, 'approved.yml', entries.to_yaml)
       output, status = scan(package, baseline: baseline)
       expect(status.exitstatus).to eq(0), output
-      expect(output).to include("#{paths.size + 3} approved finding(s), 0 not in the baseline.", "1 BareHexKey finding(s) by path #{dex}")
+      count = paths.size + 3 + (resources.size * standalone.size)
+      expect(output).to include("#{count} approved finding(s), 0 not in the baseline.", "1 BareHexKey finding(s) by path #{dex}")
     end
   end
 end

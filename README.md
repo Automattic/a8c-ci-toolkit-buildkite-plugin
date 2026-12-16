@@ -73,7 +73,9 @@ Only the commands whose dependencies the image provides will work, of course —
 
 On Android, pass the release APK or AAB directly. The scanner uses the system Info-ZIP `unzip` and `zip` commands to read the package and Android SDK Build Tools’ `aapt2` to decode compiled manifests and resources. It also checks DEX strings, assets and native libraries. For bundles it scans the modules, including dynamic features and asset packs. The scan excludes store-only files such as ProGuard mappings under `BUNDLE-METADATA/`.
 
-DEX scanning reads literals and printable byte sequences. A detector that needs a nearby keyword can miss a value when the compiler stores the two far apart. The prototype supports DEX versions 035 and 037–040. It reports an incomplete scan for other versions. Assets go through the same TruffleHog filesystem scan as on Apple.
+For resource tables, compiled XML and manifests, the scanner checks each string for standalone credentials and keeps the full resource dump for detectors that need nearby keywords. Assets go through the same TruffleHog filesystem scan as on Apple.
+
+DEX scanning reads literals and printable byte sequences. A detector that needs a nearby keyword can miss a value when the compiler stores the two far apart. The prototype supports DEX versions 035 and 037–040. It reports an incomplete scan for other versions.
 
 ```sh
 scan_shipped_secrets --baseline .buildkite/shipped-secrets-baseline.yml app-release.apk app-release.aab
@@ -94,7 +96,7 @@ PYTHON
 
 For multi-part detectors the digest uses TruffleHog’s combined `RawV2` value when available. Hashing a client ID alone will give a different result. If the origin is uncertain, replace the candidate in a local build with a synthetic value and rescan the artifact to confirm which finding changes. Keep raw values out of CI logs, PRs, and baselines.
 
-The toolkit checks complete text lines and strings extracted from Mach-O files and property lists. `BareHexKey` matches 32 to 64 hex characters with at least eight distinct digits, ignoring case. This filters out padding but can also miss keys with fewer distinct digits. A match can be a build hash or record ID. A `URLWithCredentials` digest covers the entire HTTP(S) URL, including its path. TruffleHog also inspects nested archives and encoded content. Values available only through those decoders are subject to the engine’s chunk boundaries.
+The toolkit checks complete text lines and strings extracted from binaries, property lists and compiled Android resources. `BareHexKey` matches 32 to 64 hex characters with at least eight distinct digits, ignoring case. This filters out padding but can also miss keys with fewer distinct digits. A match can be a build hash or record ID. A `URLWithCredentials` digest covers the entire HTTP(S) URL, including its path. TruffleHog also inspects nested archives and encoded content. Values available only through those decoders are subject to the engine’s chunk boundaries.
 
 The Zendesk-shaped detector is a heuristic. A finding can be a symbol or a build identifier. Approve an exact detector and digest only after identifying the value and recording why it is safe to ship. When upgrading the toolkit or TruffleHog, rescan representative release artifacts against the existing baseline and review changes before updating approvals.
 
