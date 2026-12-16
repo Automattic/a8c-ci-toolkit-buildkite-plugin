@@ -1,7 +1,12 @@
 # frozen_string_literal: true
 
+require 'digest'
+
 # Build a small APK or AAB with actual AAPT2-compiled resources.
 module AndroidFixture
+  RESOURCE_KEY = Digest::SHA256.hexdigest('synthetic Android resource')[0, 32]
+  RESOURCE_URL = "https://#{RESOURCE_KEY}@errors.example.com/42".freeze
+
   def android_package(dir, extension, token, aapt2)
     bundle = extension == 'aab'
     prefix = bundle ? 'feature/' : ''
@@ -22,9 +27,19 @@ module AndroidFixture
   end
 
   def compile_resources(dir, token, aapt2, bundle)
-    manifest = write(dir, 'AndroidManifest.xml', '<manifest package="org.example.scanner"><application/></manifest>')
-    write(dir, 'res/values/test.xml', %(<resources><string name="zendesk_token">#{token}</string></resources>))
-    write(dir, 'res/xml/test.xml', %(<config zendesk="#{token}"/>))
+    attributes = %(value="#{RESOURCE_KEY}" endpoint="#{RESOURCE_URL}")
+    manifest = write(dir, 'AndroidManifest.xml', %(<manifest package="org.example.scanner"><application #{attributes}/></manifest>))
+    write(dir, 'res/values/test.xml', <<~XML)
+      <resources>
+        <string name="zendesk_token">#{token}</string>
+        <string name="value">#{RESOURCE_KEY}</string>
+        <string name="endpoint">#{RESOURCE_URL}</string>
+        <string name="multiline">first\\nsecond</string>
+      </resources>
+    XML
+    # A second XML in the same batch must not inherit the findings from test.xml.
+    write(dir, 'res/xml/other.xml', '<config/>')
+    write(dir, 'res/xml/test.xml', %(<config zendesk="#{token}" #{attributes}/>))
     system(aapt2, 'compile', '--dir', 'res', '-o', 'compiled.zip', chdir: dir, exception: true)
     flags = bundle ? ['--proto-format'] : []
     system(aapt2, 'link', *flags, '--manifest', manifest, '-o', 'resources.zip', 'compiled.zip', chdir: dir, exception: true)

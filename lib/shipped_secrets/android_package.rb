@@ -1,9 +1,8 @@
 # frozen_string_literal: true
 
-require 'fileutils'
-require 'open3'
 require_relative 'android_package/archive'
 require_relative 'android_package/dex'
+require_relative 'android_package/resources'
 
 # Select Android SDK Build Tools and scan the shipping contents of APKs and bundles.
 module ShippedSecrets
@@ -34,8 +33,7 @@ module ShippedSecrets
     yield(File.extname(path).casecmp?('.aab') ? 'Bundle modules' : 'APK contents') if block_given?
     root = File.join(work, 'archive')
     Dir.mkdir(root)
-    paths = AndroidPackage.new(path, root).prepare
-    scan_tree(root, work, trufflehog: trufflehog, android_paths: paths)
+    scan_tree(root, work, trufflehog: trufflehog, android: AndroidPackage.new(path, root))
   rescue AndroidPackage::Error => e
     raise "Could not scan #{path.inspect}: #{e.message}"
   end
@@ -54,18 +52,18 @@ module ShippedSecrets
       @compiled_xml = Set.new
     end
 
-    def prepare
+    def prepare(&)
       Dir.mkdir(@scratch)
       archive = Archive.new(@path, @scratch)
       entries = shipped_entries(archive.members)
-      @aapt2 = ShippedSecrets.find_aapt2 || raise(Error, 'Android resource scans require aapt2 on PATH or in Android SDK build-tools')
+      @resources = Resources.new(@scratch, &)
       table_name = @bundle ? 'resources.pb' : 'resources.arsc'
       tables, others = entries.partition { |entry| entry.relative == table_name }
       archive.extract(entries, bundle: @bundle, include_tables: tables.any?)
 
       paths = entries.to_h { |entry| [entry.path, entry.target] }
       prepare_tables(tables, paths)
-      others.each { |entry| prepare_entry(entry) }
+      prepare_entries(others)
       paths.invert
     rescue Error
       raise
@@ -115,29 +113,29 @@ module ShippedSecrets
     # Resource tables identify compiled XML files even when AAPT2 shortened their paths.
     def prepare_tables(tables, paths)
       tables.each do |entry|
-        dump_resource(entry, %w[resources], { 'AndroidManifest.xml' => paths.fetch(entry.manifest), entry.relative => entry.target })
+        @resources.dump_table(entry, paths.fetch(entry.manifest))
         record_compiled_xml(entry.target, entry.path.split('/').first) if @bundle
       end
     end
 
-    def proto_xml?(entry)
+    def compiled_xml?(entry, binary_xml)
+      return true if entry.path == entry.manifest || binary_xml
+
       @bundle && (@compiled_xml.include?(entry.path) || entry.relative.match?(%r{\Ares/(?!raw(?:-|/))[^/]+/.*\.xml\z}))
     end
 
-    def dump_xml(entry, binary_xml)
-      inputs = { 'AndroidManifest.xml' => entry.target }
-      inputs['resources.pb'] = nil if @bundle && !binary_xml
-      dump_resource(entry, %w[xmltree --file AndroidManifest.xml], inputs)
-    end
-
-    def prepare_entry(entry)
-      header = File.binread(entry.target, 8).to_s
-      binary_xml = header.start_with?("\x03\0\x08\0")
-      if entry.path == entry.manifest || binary_xml || proto_xml?(entry)
-        dump_xml(entry, binary_xml)
-      elsif header.start_with?("dex\n") || entry.relative.match?(%r{\A(?:dex/)?classes\d*\.dex\z})
-        Dex.normalize(entry)
+    def prepare_entries(entries)
+      xml = []
+      entries.each do |entry|
+        header = File.binread(entry.target, 8).to_s
+        binary_xml = header.start_with?("\x03\0\x08\0")
+        if compiled_xml?(entry, binary_xml)
+          xml << [entry, @bundle && !binary_xml]
+        elsif header.start_with?("dex\n") || entry.relative.match?(%r{\A(?:dex/)?classes\d*\.dex\z})
+          Dex.normalize(entry)
+        end
       end
+      @resources.dump_xml(xml)
     end
 
     def record_compiled_xml(target, mod)
@@ -150,23 +148,6 @@ module ShippedSecrets
 
         @compiled_xml << "#{mod}/#{path}"
       end
-    end
-
-    def dump_resource(entry, args, inputs)
-      # AAPT2 expects a package. Give each invocation only the files it needs, so
-      # dumping a single XML never reloads the full resource table.
-      inputs.each do |name, source|
-        target = File.join(@scratch, name)
-        source ? FileUtils.copy_file(source, target) : File.binwrite(target, '')
-      end
-      package = File.join(@scratch, 'resource.zip')
-      # Writing the archive to stdout starts fresh, even when two inputs have identical timestamps.
-      packed = system(Archive::ZIP_ENV, 'zip', '-0qX', '-', *inputs.keys, chdir: @scratch, in: File::NULL, out: package, err: File::NULL)
-      raise Error, "Could not package resource #{entry.path.inspect}" unless packed
-
-      return if system(@aapt2, 'dump', *args, package, in: File::NULL, out: entry.target, err: File::NULL)
-
-      raise Error, "aapt2 dump #{args.first} failed for #{entry.path.inspect}"
     end
   end
 end

@@ -82,8 +82,7 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def scan_tree(root, work, trufflehog:, android_paths: nil)
-    paths = android_paths || shipped_files(root).to_h { |file| [file, file.delete_prefix("#{root}/").scrub] }
+  def scan_tree(root, work, trufflehog:, android: nil)
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
     values = Set.new
@@ -91,7 +90,8 @@ module ShippedSecrets
     collect = lambda do |path, value|
       each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
-    sources = prepare_dumps(root, dumps_dir, opaque: opaque, files: paths.keys, android: !android_paths.nil?) do |file, value|
+    paths = android&.prepare(&collect) || shipped_files(root).to_h { |file| [file, file.delete_prefix("#{root}/").scrub] }
+    sources = prepare_dumps(root, dumps_dir, opaque: opaque, files: paths.keys, android: !android.nil?) do |file, value|
       collect.call(paths.fetch(file), value)
     end
 
@@ -101,7 +101,7 @@ module ShippedSecrets
 
     # A generated dump and its source share the same shipped path in findings and diagnostics.
     sources.each { |dump, source| paths[dump] = paths.fetch(source) }
-    paths.transform_keys! { |file| trufflehog_path(file) } unless android_paths
+    paths.transform_keys! { |file| trufflehog_path(file) } unless android
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, paths: paths)
     packaged = {}
     reject_cut_words(results, opaque: opaque).each do |result|
