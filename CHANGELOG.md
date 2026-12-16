@@ -48,6 +48,12 @@ _None._
 
 - Upload the helpers tests through `buildkite-pipeline-upload`. [#286]
 
+## 8.3.1
+
+### Bug Fixes
+
+- `buildkite-pipeline-upload` works without arguments on Bash older than 4.4 when `shared-pipeline-vars` sets `-u`. [#287]
+
 ## 8.3.0
 
 **Upgrading from 8.2.0?** The new `scan_shipped_secrets` checks can flag builds that previously passed. Rescan a representative release against your existing baseline and review any new findings before changing approvals.

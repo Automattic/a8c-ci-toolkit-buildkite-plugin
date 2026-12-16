@@ -117,6 +117,15 @@ assert_env() {
 	assert_env "FROM_VARS=0"
 }
 
+# Only fails without the fix on Bash < 4.4, where expanding an empty array is an error under `set -u`
+@test "shared-pipeline-vars can set -u, without any argument" {
+	echo 'set -u' > .buildkite/shared-pipeline-vars
+	run bash -c 'echo "steps: [from-stdin]" | "$1"' _ "$SCRIPT"
+	[ "$status" -eq 0 ]
+	assert_uploaded "steps: [from-stdin]"
+	assert_options "[--fetch-diff-base]"
+}
+
 @test "a failure in shared-pipeline-vars fails without uploading" {
 	echo 'false' > .buildkite/shared-pipeline-vars
 	run "$SCRIPT" .buildkite/pipeline.yml
