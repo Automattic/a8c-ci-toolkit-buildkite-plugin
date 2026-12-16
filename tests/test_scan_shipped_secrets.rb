@@ -461,37 +461,53 @@ context 'scan_shipped_secrets with TruffleHog' do
     output, status = scan(archive, baseline: empty_baseline(dir))
 
     expect(status.exitstatus).to eq(1), output
-    path = 'Demo.app/Gr❗e.txt'
-    expect(output).to include("ZendeskShapedToken  #{token_digest}  #{path}")
-
-    rule = { 'detector' => 'ZendeskShapedToken', 'path' => path, 'reason' => 'Legacy fixture.' }
-    output, status = scan(archive, baseline: write(dir, 'approved.yml', [rule].to_yaml))
-    expect(status.exitstatus).to eq(0), output
-    expect(output).to include("1 ZendeskShapedToken finding(s) by path #{path}")
+    system('unzip', '-q', archive, '-d', dir, exception: true)
+    filename = Dir.children(File.join(dir, 'Payload/Demo.app')).fetch(0)
+    expect(output).to include("ZendeskShapedToken  #{token_digest}  Demo.app/#{ShippedSecrets.trufflehog_path(filename)}")
   end
 
-  it 'confirms complete lines inside nested archives with legacy ZIP filenames' do
-    skip 'macOS cannot extract invalid UTF-8 filenames' if RUBY_PLATFORM.include?('darwin')
-    key = ShippedSecretsFixtures::FAKE_HEX_KEY
-    nested = write_zip(File.join(dir, 'nested.zip'), { 'config.txt' => key })
-    path = 'Payload/Demo.app/Grüße.zip'.encode('IBM437').b
-    archive = write_zip(File.join(dir, 'legacy.ipa'), { path => File.binread(nested) })
+  # Some unzip builds transcode legacy names. Write the bytes directly to
+  # exercise TruffleHog's handling of invalid UTF-8 on every Linux agent.
+  context 'with raw legacy ZIP filenames' do
+    let(:app) { File.join(dir, 'Demo.app') }
 
-    output, status = scan(archive, baseline: empty_baseline(dir))
-    expect(status.exitstatus).to eq(1), output
-    expect(output).to include("BareHexKey  #{ShippedSecrets.digest(key)}  Demo.app/Gr❗e.zip")
-    expect(output).not_to include(key)
-  end
-
-  it 'rejects ambiguous legacy ZIP filenames before applying path approvals' do
-    skip 'macOS cannot extract invalid UTF-8 filenames' if RUBY_PLATFORM.include?('darwin')
-    entries = %w[Grüße Größe].to_h do |name|
-      ["Payload/Demo.app/#{name}.txt".encode('IBM437').b, "zendesk #{ShippedSecretsFixtures::FAKE_TOKEN}"]
+    before do
+      skip 'macOS cannot create invalid UTF-8 filenames' if RUBY_PLATFORM.include?('darwin')
+      Dir.mkdir(app)
     end
-    output, status = scan(write_zip(File.join(dir, 'legacy.ipa'), entries), baseline: empty_baseline(dir))
-    expect(status.exitstatus).to eq(2), output
-    expect(output).to include('Ambiguous filenames')
-    expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
+
+    it 'keeps the path used by existing baseline rules' do
+      write(app, 'Grüße.txt'.encode('IBM437').b, "zendesk #{ShippedSecretsFixtures::FAKE_TOKEN}")
+      path = 'Demo.app/Gr❗e.txt'
+      output, status = scan(app, baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("ZendeskShapedToken  #{token_digest}  #{path}")
+
+      rule = { 'detector' => 'ZendeskShapedToken', 'path' => path, 'reason' => 'Legacy fixture.' }
+      output, status = scan(app, baseline: write(dir, 'approved.yml', [rule].to_yaml))
+      expect(status.exitstatus).to eq(0), output
+      expect(output).to include("1 ZendeskShapedToken finding(s) by path #{path}")
+    end
+
+    it 'confirms complete lines inside nested archives' do
+      key = ShippedSecretsFixtures::FAKE_HEX_KEY
+      write_zip(File.join(app, 'Grüße.zip'.encode('IBM437').b), { 'config.txt' => key })
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("BareHexKey  #{ShippedSecrets.digest(key)}  Demo.app/Gr❗e.zip")
+      expect(output).not_to include(key)
+    end
+
+    it 'rejects ambiguous filenames before applying path approvals' do
+      %w[Grüße Größe].each do |name|
+        write(app, "#{name}.txt".encode('IBM437').b, "zendesk #{ShippedSecretsFixtures::FAKE_TOKEN}")
+      end
+      output, status = scan(app, baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include('Ambiguous filenames')
+      expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
+    end
   end
 
   it 'reports UTF-8 app and archive paths under a C locale' do
