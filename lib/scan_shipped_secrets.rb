@@ -18,6 +18,20 @@ def with_trufflehog(executable)
   end
 end
 
+def scan_input(input, trufflehog)
+  if File.directory?(input)
+    puts "  #{input.inspect} → App bundle"
+    ShippedSecrets.scan_app(input, trufflehog: trufflehog)
+  elsif File.extname(input).casecmp?('.pkg')
+    puts "  #{input.inspect} → Expanded installer"
+    ShippedSecrets.scan_package(input, trufflehog: trufflehog)
+  else
+    ShippedSecrets.scan_archive(input, trufflehog: trufflehog) do |root|
+      puts "  #{input.inspect} → #{root.inspect}"
+    end
+  end
+end
+
 inputs = 'ARCHIVE.xcarchive.zip|APP.ipa|APP.app|INSTALLER.pkg|APP.apk|APP.aab'
 options = {}
 
@@ -35,20 +49,11 @@ begin
   baseline = ShippedSecrets.load_baseline(options[:baseline])
   ARGV.each { |input| ShippedSecrets.validate_input(input) }
   $stdout.sync = true
-  findings = with_trufflehog(options[:trufflehog]) do |trufflehog|
+  reports = with_trufflehog(options[:trufflehog]) do |trufflehog|
     puts '--- :lock: Scanning for shipped credentials'
-    ARGV.flat_map do |input|
-      if File.directory?(input)
-        puts "  #{input.inspect} → App bundle"
-        ShippedSecrets.scan_app(input, trufflehog: trufflehog)
-      elsif File.extname(input).casecmp?('.pkg')
-        puts "  #{input.inspect} → Expanded installer"
-        ShippedSecrets.scan_package(input, trufflehog: trufflehog)
-      else
-        ShippedSecrets.scan_archive(input, trufflehog: trufflehog) do |root|
-          puts "  #{input.inspect} → #{root.inspect}"
-        end
-      end
+    ARGV.map do |input|
+      findings = scan_input(input, trufflehog)
+      [input, findings.group_by { |finding| ShippedSecrets.approving_rule(finding, baseline) }]
     end
   end
 rescue StandardError => e
@@ -56,19 +61,21 @@ rescue StandardError => e
   exit 2
 end
 
-by_rule = findings.group_by { |finding| ShippedSecrets.approving_rule(finding, baseline) }
-unapproved = by_rule.fetch(nil, [])
-approved_count = findings.size - unapproved.size
+total = reports.sum { |_, by_rule| by_rule.values.sum(&:size) }
+unapproved = reports.sum { |_, by_rule| by_rule.fetch(nil, []).size }
 
-puts "#{approved_count} approved finding(s), #{unapproved.size} not in the baseline."
-by_rule.fetch(:digest, []).each { |finding| puts "  approved    #{finding}" }
-# A path rule can approve hundreds of findings, so report it by count.
-baseline.path_rules.each do |rule|
-  puts "  approved    #{by_rule.fetch(rule, []).size} #{rule.detector} finding(s) by path #{rule.path}"
+puts "#{total - unapproved} approved finding(s), #{unapproved} not in the baseline."
+reports.each do |input, by_rule|
+  puts "Findings for #{input.inspect}" if reports.size > 1
+  by_rule.fetch(:digest, []).each { |finding| puts "  approved    #{finding}" }
+  # A path rule can approve hundreds of findings, so report it by count.
+  baseline.path_rules.each do |rule|
+    puts "  approved    #{by_rule.fetch(rule, []).size} #{rule.detector} finding(s) by path #{rule.path}"
+  end
+  by_rule.fetch(nil, []).each { |finding| puts "  UNAPPROVED  #{finding}" }
 end
-unapproved.each { |finding| puts "  UNAPPROVED  #{finding}" }
 
-if unapproved.any?
+if unapproved.positive?
   puts <<~HINT
 
     Each unapproved finding is a credential-shaped value in what ships to users.

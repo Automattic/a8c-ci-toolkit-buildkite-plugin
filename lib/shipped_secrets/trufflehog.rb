@@ -15,6 +15,40 @@ module ShippedSecrets
     file.scrub("\0").gsub(/\0+/, '❗')
   end
 
+  # Never apply a path approval if the engine cannot distinguish two filenames.
+  def normalize_engine_paths(paths, opaque, work)
+    aliases = {}
+    paths.keys.each do |file|
+      next if file.valid_encoding?
+
+      name = trufflehog_path(file)
+      raise 'Ambiguous filenames after TruffleHog path conversion' if paths.key?(name)
+
+      paths[name] = paths.fetch(file)
+      aliases[name] = file
+      next unless opaque.delete?(file)
+
+      # Archive confirmation passes filenames through JSON, so it needs a UTF-8 link.
+      link = File.join(work, "archive-#{aliases.size}")
+      File.symlink(file, link)
+      paths[link] = paths.fetch(name)
+      aliases[name] = link
+      opaque.add(link)
+    end
+    aliases
+  end
+
+  # The chunk filter reopens plain files, so resolve reported names before it reads any bytes.
+  def resolve_result_paths(results, paths, aliases)
+    results.each do |result|
+      source = result.dig('SourceMetadata', 'Data', 'Filesystem') || {}
+      file = source['file']
+      raise 'TruffleHog reported a finding outside the scan inputs' unless paths.key?(file)
+
+      source['file'] = aliases.fetch(file, file)
+    end
+  end
+
   def run_trufflehog(trufflehog, root, dumps_dir, exclude:, paths:)
     command = [
       trufflehog, 'filesystem', root, dumps_dir,
@@ -36,6 +70,16 @@ module ShippedSecrets
       raise 'TruffleHog printed a line that is not a JSON result; its output format may have changed'
     end
     prefer_plain_blocks(results)
+  end
+
+  # `Raw` holds only one part of a multi-part credential, such as an OAuth client ID without its secret.
+  def secret(result)
+    raw_v2 = result['RawV2']
+    raw_v2.is_a?(String) && !raw_v2.empty? ? raw_v2 : result.fetch('Raw')
+  end
+
+  def detector_name(result)
+    result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
   end
 
   # HTML can repeat a plain block cut off at a chunk boundary. Only the plain
