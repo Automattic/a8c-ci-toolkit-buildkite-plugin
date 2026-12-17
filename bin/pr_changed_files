@@ -8,6 +8,8 @@ set -euo pipefail
 #   pr_changed_files                                  # Check if any files changed
 #   pr_changed_files --all-match <file-patterns...>   # Check if changes are limited to given patterns
 #   pr_changed_files --any-match <file-patterns...>   # Check if changes include files matching patterns
+#   pr_changed_files --all-match <file-patterns...> --unless-mentioned-in <file-patterns...>
+#                                                     # Same, but a file that the second set of files mentions never counts as matched
 #   pr_changed_files [--stdout] ...                   # Add --stdout to output "true"/"false" to stdout instead of using exit code
 #
 # Result

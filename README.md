@@ -126,6 +126,20 @@ fi
 # Continue with the job on a match or an error.
 ```
 
+A skip list that calls another part of the repository irrelevant is only right while
+nothing in the job reads it. With `--all-match`, `--unless-mentioned-in` checks that:
+a changed file stops counting as irrelevant when a file the job owns mentions its path,
+or one of its directories.
+
+```bash
+# Android skips iOS-only changes, except files its own code points at,
+# such as fixtures that the Android tests load from `ios/`.
+pr_changed_files --all-match 'docs/*' 'ios/*' --unless-mentioned-in 'android/*'
+```
+
+It matches text, so it misses paths built at runtime and files a tool finds on its own,
+such as a lane in `fastlane/Fastfile`. Those still need listing by hand.
+
 ## Developing
 
 To run the linter and tests:
