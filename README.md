@@ -109,7 +109,7 @@ pipeline selection, full-build overrides and file patterns in the app.
 # In .buildkite/shared-pipeline-vars, after checking that skips are allowed
 SKIP_BUILD=false
 SKIP_LINT=false
-if base=$(buildkite_diff_base Automattic/pocket-casts-ios buildkite/pocket-casts-ios/trunk-push) &&
+if base=$(buildkite_diff_base) &&
    check_changed_files --base "$base"; then
   if check_changed_files --base "$base" --all-match 'docs/*' 'README.md'; then
     SKIP_BUILD='Only docs changed'
@@ -124,15 +124,13 @@ export SKIP_BUILD SKIP_LINT
 The first `check_changed_files` makes sure the diff is nonempty. Without it,
 `--any-match` would also report `false` for an empty diff.
 
-Webhook PRs use the PR merge base. For a default-branch push, the helper verifies
-the webhook range and looks for a successful GitHub status from this pipeline on
-the previous push tip. Use a status context published **only on default-branch
-pushes** so a scheduled run on the same commit can't mask a canceled build.
-Set `GITHUB_TOKEN` for private repos or to avoid the shared anonymous rate limit.
+Webhook PRs use the PR merge base. On a default-branch push the helper verifies
+the webhook against the checkout and uses the previous tip. A force push,
+a missing ancestor or a CI-skip marker on the previous tip means a full run.
 
-For API and triggered recovery builds, supply `CI_CHANGED_FILES_BASE` only after
-confirming that commit passed CI. The helper trusts the caller on that point.
-If the helper can't verify a base or the diff is empty, run all checks.
+The range covers only this push. If the previous build failed or was canceled,
+run a full build manually or supply a known-good ancestor in `CI_CHANGED_FILES_BASE`
+on an API or triggered build.
 
 When checking files, `pr_changed_files` and `check_changed_files` return 0 for a
 match, 1 for no match and 255 on error. Use `--stdout` to distinguish `false`

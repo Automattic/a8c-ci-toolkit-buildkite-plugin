@@ -6,26 +6,19 @@ set -euo pipefail
 #
 # Description:
 #   Find the commit to compare with `HEAD` once per pipeline upload. Webhook PRs
-#   use their merge base. Default-branch pushes need a successful push build on
-#   the previous tip. Only API and triggered builds can supply a recovery base.
+#   use their merge base. Default-branch pushes use the previous tip from
+#   the push webhook, including every commit pushed together.
 #
 # Usage:
-#   buildkite_diff_base <owner/repo> <push-status-context>
-#
-# Arguments:
-#   <owner/repo>           GitHub.com repository, e.g. `Automattic/pocket-casts-ios`.
-#   <push-status-context>  GitHub commit status published only by this pipeline's
-#                          default-branch pushes. A scheduled build can overwrite
-#                          the general pipeline status on the same commit.
+#   buildkite_diff_base
 #
 # Environment:
-#   Uses the Buildkite job environment. Set `GITHUB_TOKEN` to read commit statuses
-#   for private repos or avoid sharing the anonymous rate limit. For recovery,
-#   the caller must verify that `CI_CHANGED_FILES_BASE` passed CI. The helper
-#   checks local ancestry and skip markers but does not query GitHub for it.
+#   Uses the Buildkite job environment. For API and triggered recovery builds,
+#   set `CI_CHANGED_FILES_BASE` to a known-good ancestor available locally.
+#   The helper does not check the outcome of previous builds.
 #
-# Examples:
-#   base=$(buildkite_diff_base Automattic/pocket-casts-ios buildkite/pocket-casts-ios/trunk-push) || base=''
+# Example:
+#   base=$(buildkite_diff_base) || base=''
 #   if [[ -n "$base" ]] && check_changed_files --base "$base" --all-match 'docs/*'; then
 #       echo 'Only docs changed'
 #   fi
@@ -35,14 +28,12 @@ set -euo pipefail
 #   Run all checks in that case. Keep pipeline and full-build overrides in the caller.
 #
 # Requirements:
-#   Bash 3.2+, `git` 2.30+, `buildkite-agent`, `jq` and `curl` 7.55+ on macOS or Linux.
+#   Bash 3.2+, `git` 2.30+, `buildkite-agent` and `jq` on macOS or Linux.
 
-if [[ $# -ne 2 || ! "$1" =~ ^[a-zA-Z0-9-]+/[a-zA-Z0-9_.-]+$ || -z "$2" ]]; then
-    echo 'Usage: buildkite_diff_base <owner/repo> <push-status-context>' >&2
+if [[ $# -ne 0 ]]; then
+    echo 'Usage: buildkite_diff_base' >&2
     exit 1
 fi
-repo="$1"
-context="$2"
 
 [[ -z "${BUILDKITE_TAG:-}" ]] || exit 1
 if [[ "${BUILDKITE_SOURCE:-}" == webhook && "${BUILDKITE_PULL_REQUEST:-}" =~ ^[0-9]+$ ]]; then
@@ -75,22 +66,5 @@ git merge-base --is-ancestor "$base" "$head"
 # Only the previous tip matters. A skipped ancestor can already be covered by it.
 skipped=$(git log --no-walk -i -E --format=%H --grep='\[(ci[ -]skip|skip[ -]ci)\]' "$base" --)
 [[ "$skipped" == "" ]] || exit 1
-
-if [[ "$BUILDKITE_SOURCE" == webhook ]]; then
-    [[ -n "${BUILDKITE_ORGANIZATION_SLUG:-}" && -n "${BUILDKITE_PIPELINE_SLUG:-}" ]] || exit 1
-    builds="https://buildkite.com/$BUILDKITE_ORGANIZATION_SLUG/$BUILDKITE_PIPELINE_SLUG/builds/"
-    # Pass the optional token on stdin so it stays out of the process arguments.
-    curl -qfsS --max-time 5 --header @- "https://api.github.com/repos/$repo/commits/$base/status?per_page=100" \
-        <<< "${GITHUB_TOKEN:+Authorization: Bearer $GITHUB_TOKEN}" |
-        jq -es --arg base "$base" --arg context "$context" --arg builds "$builds" '
-            select(length == 1) | .[0] | select(.sha == $base)
-            | .statuses | arrays | map(select(.context == $context))
-            | select(length == 1) | .[0]
-            | .state == "success" and (.target_url | startswith($builds))
-        ' >/dev/null || {
-            echo "Could not confirm a successful $context build for ${base:0:12}. Running all checks." >&2
-            exit 1
-        }
-fi
 
 echo "$base"
