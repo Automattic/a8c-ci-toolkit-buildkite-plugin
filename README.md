@@ -107,13 +107,22 @@ pipeline selection, full-build overrides and file patterns in the app.
 
 ```bash
 # In .buildkite/shared-pipeline-vars, after checking that skips are allowed
-base=$(buildkite_diff_base Automattic/pocket-casts-ios buildkite/pocket-casts-ios/trunk-push) || base=''
 SKIP_BUILD=false
-if [[ -n "$base" ]] && check_changed_files --base "$base" --all-match 'docs/*' 'README.md'; then
-  SKIP_BUILD='Only docs changed'
+SKIP_LINT=false
+if base=$(buildkite_diff_base Automattic/pocket-casts-ios buildkite/pocket-casts-ios/trunk-push) &&
+   check_changed_files --base "$base"; then
+  if check_changed_files --base "$base" --all-match 'docs/*' 'README.md'; then
+    SKIP_BUILD='Only docs changed'
+  fi
+  if swift=$(check_changed_files --base "$base" --stdout --any-match '*.swift') && [[ "$swift" == false ]]; then
+    SKIP_LINT='No Swift changes'
+  fi
 fi
-export SKIP_BUILD
+export SKIP_BUILD SKIP_LINT
 ```
+
+The first `check_changed_files` makes sure the diff is nonempty. Without it,
+`--any-match` would also report `false` for an empty diff.
 
 Webhook PRs use the PR merge base. For a default-branch push, the helper verifies
 the webhook range and looks for a successful GitHub status from this pipeline on
@@ -121,25 +130,14 @@ the previous push tip. Use a status context published **only on default-branch
 pushes** so a scheduled run on the same commit can't mask a canceled build.
 Set `GITHUB_TOKEN` for private repos or to avoid the shared anonymous rate limit.
 
-API and triggered builds can supply a known-good ancestor in `CI_CHANGED_FILES_BASE`.
-Manual and scheduled builds, tags, force pushes and failed lookups leave the base
-empty and all checks running.
+For API and triggered recovery builds, supply `CI_CHANGED_FILES_BASE` only after
+confirming that commit passed CI. The helper trusts the caller on that point.
+If the helper can't verify a base or the diff is empty, run all checks.
 
-When checking files, `pr_changed_files` and `check_changed_files` return 0 when the
-condition holds, 1 when it doesn't, and 255 on errors. With `--stdout`, both commands
-print `true` or `false` and exit 0. Errors still exit 255 with no stdout. Skip only
-on the expected result so errors leave the job running.
-
-```bash
-# With --any-match, only status 1 means no relevant changes. `if ! ...` also
-# catches errors, so it isn't safe for deciding whether to skip.
-result=0
-pr_changed_files --any-match 'src/*' || result=$?
-if [[ "$result" -eq 1 ]]; then
-  exit 0
-fi
-# Continue with the job on a match or an error.
-```
+When checking files, `pr_changed_files` and `check_changed_files` return 0 for a
+match, 1 for no match and 255 on error. Use `--stdout` to distinguish `false`
+from an error. Both `true` and `false` exit 0. Errors still exit 255 with no output
+on stdout.
 
 ## Developing
 

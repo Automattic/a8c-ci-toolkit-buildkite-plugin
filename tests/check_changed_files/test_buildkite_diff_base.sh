@@ -25,14 +25,15 @@ mkdir "$repo_path/bin"
 cat > "$repo_path/bin/buildkite-agent" <<'STUB'
 #!/usr/bin/env bash
 [[ "$*" == "meta-data get buildkite:webhook" ]] || exit 1
-echo "$WEBHOOK"
+printf '%s\n' "$WEBHOOK"
 exit "${AGENT_EXIT:-0}"
 STUB
 cat > "$repo_path/bin/curl" <<'STUB'
 #!/usr/bin/env bash
+[[ "$*" == *" --header @- "* ]] || exit 1
 printf '%s\n' "$@" > request
 cat > headers
-echo "$STATUS"
+printf '%s\n' "$STATUS"
 exit "${CURL_EXIT:-0}"
 STUB
 chmod +x "$repo_path/bin/"*
@@ -62,48 +63,62 @@ expect_no_base() {
     assert_equal "$output" '' "$reason"
 }
 
+# Build the invalid fixtures separately so a typo in a jq filter fails the test.
+reject_webhook() {
+    local event
+    event=$(jq -ce "$2" <<< "$WEBHOOK")
+    expect_no_base "$1" WEBHOOK="$event"
+}
+
+reject_status() {
+    local response
+    response=$(jq -ce "$2" <<< "$STATUS")
+    expect_no_base "$1" STATUS="$response"
+}
+
 echo '--- Webhook pushes'
 assert_command_result 1 '' 'Missing status context' buildkite_diff_base org/repo
 assert_command_result 1 '' 'Invalid repository' buildkite_diff_base org/repo/extra context
 push_base=$("${command_args[@]}")
 assert_equal "$push_base" "$base" 'Use the previous push tip'
 assert_command_result 1 '' 'A final README commit cannot hide code' check_changed_files --base "$push_base" --all-match '*.md'
-grep -Fxq "https://api.github.com/repos/org/repo/commits/$base/status?per_page=100" request
+assert_command_result 0 '' 'Request statuses for the previous tip' \
+    grep -Fxq "https://api.github.com/repos/org/repo/commits/$base/status?per_page=100" request
 assert_equal "$(cat headers)" '' 'Public repo without a token'
 
 assert_command_result 0 "$base" 'Authenticated lookup' env GITHUB_TOKEN=test-token "${command_args[@]}"
 assert_equal "$(cat headers)" 'Authorization: Bearer test-token' 'Token goes to curl on stdin'
-if grep -q test-token request; then
-    echo 'Token appeared in curl arguments' >&2
-    exit 1
-fi
+assert_command_result 1 '' 'Token stays out of curl arguments' grep -q test-token request
 
 # The same README can skip the build when the earlier code already passed.
 docs_push=$(jq --arg sha "$code" '.before = $sha' <<< "$WEBHOOK")
 code_status=$(jq --arg sha "$code" '.sha = $sha' <<< "$STATUS")
 docs_base=$(WEBHOOK="$docs_push" STATUS="$code_status" "${command_args[@]}")
 assert_command_result 0 '' 'README alone after a green build' check_changed_files --base "$docs_base" --all-match '*.md'
-expect_no_base 'README after a canceled build' WEBHOOK="$docs_push" STATUS="$(jq '.statuses[1].state = "error"' <<< "$code_status")"
+WEBHOOK="$docs_push" STATUS="$code_status" reject_status 'README after a canceled build' '.statuses[1].state = "error"'
 
+: > request
 expect_no_base 'Missing metadata' WEBHOOK=''
 expect_no_base 'Metadata command failed after printing data' AGENT_EXIT=1
-expect_no_base 'Force push' WEBHOOK="$(jq '.forced = true' <<< "$WEBHOOK")"
-expect_no_base 'Missing forced flag' WEBHOOK="$(jq 'del(.forced)' <<< "$WEBHOOK")"
-expect_no_base 'Wrong branch' WEBHOOK="$(jq '.ref = "refs/heads/other"' <<< "$WEBHOOK")"
-expect_no_base 'Checkout moved' WEBHOOK="$(jq '.after = .before' <<< "$WEBHOOK")"
-expect_no_base 'Invalid tip' WEBHOOK="$(jq '.before = "HEAD^"' <<< "$WEBHOOK")"
-expect_no_base 'No previous tip' WEBHOOK="$(jq '.before = "0"*40' <<< "$WEBHOOK")"
+reject_webhook 'Force push' '.forced = true'
+reject_webhook 'Missing forced flag' 'del(.forced)'
+reject_webhook 'Wrong branch' '.ref = "refs/heads/other"'
+reject_webhook 'Checkout moved' '.after = .before'
+reject_webhook 'Invalid tip' '.before = "HEAD^"'
+reject_webhook 'No previous tip' '.before = "0"*40'
+assert_equal "$(cat "$repo_path/error")" '' 'A new branch needs no Git lookup for the zero SHA'
 expect_no_base 'Cannot override webhook' WEBHOOK='' CI_CHANGED_FILES_BASE=base
+assert_equal "$(cat request)" '' 'Invalid webhooks never reach GitHub'
+
 expect_no_base 'HTTP failure even with a response' CURL_EXIT=22
 expect_no_base 'Malformed status' STATUS='not JSON'
-expect_no_base 'Wrong SHA' STATUS="$(jq --arg sha "$code" '.sha = $sha' <<< "$STATUS")"
-expect_no_base 'Only a scheduled build passed' STATUS="$(jq 'del(.statuses[1])' <<< "$STATUS")"
-expect_no_base 'Ambiguous status' STATUS="$(jq '.statuses += [.statuses[1]]' <<< "$STATUS")"
-expect_no_base 'Missing pipeline URL' STATUS="$(jq 'del(.statuses[1].target_url)' <<< "$STATUS")"
-expect_no_base 'Different pipeline' STATUS="$(jq '.statuses[1].target_url = "https://buildkite.com/example/other/builds/10"' <<< "$STATUS")"
-for state in pending failure error; do
-    expect_no_base "Prior push is $state" STATUS="$(jq --arg state "$state" '.statuses[1].state = $state' <<< "$STATUS")"
-done
+expect_no_base 'Wrong SHA' STATUS="$code_status"
+reject_status 'Only a scheduled build passed' 'del(.statuses[1])'
+reject_status 'Ambiguous status' '.statuses += [.statuses[1]]'
+reject_status 'Missing pipeline URL' 'del(.statuses[1].target_url)'
+reject_status 'Different pipeline' '.statuses[1].target_url = "https://buildkite.com/example/other/builds/10"'
+reject_status 'Prior push is pending' '.statuses[1].state = "pending"'
+reject_status 'Prior push failed' '.statuses[1].state = "failure"'
 
 echo '--- PRs and recovery builds do not need a GitHub status'
 : > request
@@ -130,4 +145,6 @@ for marker in '[ci skip]' '[Skip CI]' '[skip-ci]' '[CI-SKIP]'; do
     git commit --allow-empty -m 'Next push'
     expect_no_base "Previous commit has $marker" CI_CHANGED_FILES_BASE=HEAD^
 done
+assert_command_result 0 "$(git rev-parse HEAD~2)" 'An older skip marker does not disqualify a later tip' \
+    env CI_CHANGED_FILES_BASE=HEAD~2 "${command_args[@]}"
 assert_equal "$(cat request)" '' 'No status request for PRs, recovery or ineligible builds'

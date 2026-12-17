@@ -21,7 +21,8 @@ set -euo pipefail
 # Environment:
 #   Uses the Buildkite job environment. Set `GITHUB_TOKEN` to read commit statuses
 #   for private repos or avoid sharing the anonymous rate limit. For recovery,
-#   set `CI_CHANGED_FILES_BASE` to a known-good ancestor available locally.
+#   the caller must verify that `CI_CHANGED_FILES_BASE` passed CI. The helper
+#   checks local ancestry and skip markers but does not query GitHub for it.
 #
 # Examples:
 #   base=$(buildkite_diff_base Automattic/pocket-casts-ios buildkite/pocket-casts-ios/trunk-push) || base=''
@@ -58,7 +59,8 @@ case "${BUILDKITE_SOURCE:-}" in
             jq -ers --arg head "$head" --arg branch "$BUILDKITE_BRANCH" '
                 select(length == 1) | .[0]
                 | select(.ref == "refs/heads/\($branch)" and .after == $head and .forced == false)
-                | .before | select(type == "string" and test("^[0-9a-f]{40}\\z"))
+                | .before | strings
+                | select(. != ("0" * 40) and test("^[0-9a-f]{40}\\z"))
             ')
         ;;
     api|trigger_job)
@@ -70,10 +72,9 @@ esac
 
 [[ "$base" != "$head" ]] || exit 1
 git merge-base --is-ancestor "$base" "$head"
-message=$(git log -1 --format=%B "$base")
-if grep -qiE '\[(ci[ -]skip|skip[ -]ci)\]' <<< "$message"; then
-    exit 1
-fi
+# Only the previous tip matters. A skipped ancestor can already be covered by it.
+skipped=$(git log --no-walk -i -E --format=%H --grep='\[(ci[ -]skip|skip[ -]ci)\]' "$base" --)
+[[ -z "$skipped" ]] || exit 1
 
 if [[ "$BUILDKITE_SOURCE" == webhook ]]; then
     [[ -n "${BUILDKITE_ORGANIZATION_SLUG:-}" && -n "${BUILDKITE_PIPELINE_SLUG:-}" ]] || exit 1
@@ -82,10 +83,10 @@ if [[ "$BUILDKITE_SOURCE" == webhook ]]; then
     curl -qfsS --max-time 5 --header @- "https://api.github.com/repos/$repo/commits/$base/status?per_page=100" \
         <<< "${GITHUB_TOKEN:+Authorization: Bearer $GITHUB_TOKEN}" |
         jq -es --arg base "$base" --arg context "$context" --arg builds "$builds" '
-            select(length == 1) | .[0]
-            | select(.sha == $base) | .statuses | select(type == "array")
-            | map(select(.context == $context))
-            | length == 1 and .[0].state == "success" and (.[0].target_url | startswith($builds))
+            select(length == 1) | .[0] | select(.sha == $base)
+            | .statuses | arrays | map(select(.context == $context))
+            | select(length == 1) | .[0]
+            | .state == "success" and (.target_url | startswith($builds))
         ' >/dev/null || {
             echo "Could not confirm a successful $context build for ${base:0:12}. Running all checks." >&2
             exit 1
