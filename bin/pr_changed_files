@@ -6,11 +6,13 @@ set -euo pipefail
 #
 # Usage:
 #   pr_changed_files                                  # Check if any files changed
+#   pr_changed_files --print-base                     # Print the PR merge base for reuse with `check_changed_files --base`
 #   pr_changed_files --all-match <file-patterns...>   # Check if changes are limited to given patterns
 #   pr_changed_files --any-match <file-patterns...>   # Check if changes include files matching patterns
 #   pr_changed_files [--stdout] ...                   # Add --stdout to output "true"/"false" to stdout instead of using exit code
 #
 # Result
+#  - With `--print-base` alone, prints the merge base SHA and exits 0 on success, or exits 255 on error.
 #  - By default, the script exits with code 0 if the condition is met (files changed / patterns matched), 1 if not. This is typically ideal to use in `if` conditions.
 #  - If you use the `--stdout` flag, it will output "true" or "false" instead of using the exit code (and exit 0 in both cases). Useful to assign the result to an environment variable for example.
 #  - The script exits 255 on errors (bad parameters, invalid PR context, unavailable history, failed fetch/diff), without printing a boolean.
@@ -107,6 +109,11 @@ base_commit=$(git merge-base --all FETCH_HEAD HEAD) || {
 if [[ "$base_commit" == *$'\n'* ]]; then
     echo "Error: multiple PR merge bases found" >&2
     exit 255
+fi
+
+if [[ "$#" -eq 1 && "$1" == --print-base ]]; then
+    echo "$base_commit"
+    exit 0
 fi
 
 helper="$(dirname "${BASH_SOURCE[0]}")/check_changed_files"

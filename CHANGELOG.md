@@ -38,7 +38,7 @@ _None._
 
 ### New Features
 
-_None._
+- Add `buildkite_diff_base` to pick a comparison commit for PRs and verified default-branch pushes. `pr_changed_files --print-base` prints the PR merge base.
 
 ### Bug Fixes
 

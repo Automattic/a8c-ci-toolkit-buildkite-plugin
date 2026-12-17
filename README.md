@@ -100,22 +100,37 @@ Each baseline entry requires `detector`, `reason`, and either `digest` or `path`
 [`check_changed_files`](bin/check_changed_files) checks `HEAD` against its first parent,
 or an explicit `--commit` / `--base`. See their script headers for options and matching rules.
 
-For trunk builds, the default does **not** cover earlier commits from a multi-commit push
-or rebase merge, or from a previous build that was skipped, canceled or failed. The next
-build could skip jobs for changes that remain untested or failing. Supply a `--base`
-covering those changes, or run jobs without skipping.
-
-Both commands return 0 when the condition holds (any files changed, or the requested
-patterns matched), 1 when it doesn't, and 255 on errors. `--stdout` prints `true`/`false`
-and exits 0 for either result; errors still exit 255 with no stdout. Skip only on the
-expected result, so errors leave the job running:
+For skip decisions, a first-parent diff can miss code pushed just before a README
+commit. Run [`buildkite_diff_base`](bin/buildkite_diff_base) once at pipeline upload
+and reuse the result with `check_changed_files --base` for each job. Keep your
+pipeline selection, full-build overrides and file patterns in the app.
 
 ```bash
-# Skip only when every changed path is known to be irrelevant to this job.
-if check_changed_files --all-match 'docs/*' 'README.md'; then
-  exit 0
+# In .buildkite/shared-pipeline-vars, after checking that skips are allowed
+base=$(buildkite_diff_base Automattic/pocket-casts-ios buildkite/pocket-casts-ios/trunk-push) || base=''
+SKIP_BUILD=false
+if [[ -n "$base" ]] && check_changed_files --base "$base" --all-match 'docs/*' 'README.md'; then
+  SKIP_BUILD='Only docs changed'
 fi
+export SKIP_BUILD
+```
 
+Webhook PRs use the PR merge base. For a default-branch push, the helper verifies
+the webhook range and looks for a successful GitHub status from this pipeline on
+the previous push tip. Use a status context published **only on default-branch
+pushes** so a scheduled run on the same commit can't mask a canceled build.
+Set `GITHUB_TOKEN` for private repos or to avoid the shared anonymous rate limit.
+
+API and triggered builds can supply a known-good ancestor in `CI_CHANGED_FILES_BASE`.
+Manual and scheduled builds, tags, force pushes and failed lookups leave the base
+empty and all checks running.
+
+When checking files, `pr_changed_files` and `check_changed_files` return 0 when the
+condition holds, 1 when it doesn't, and 255 on errors. With `--stdout`, both commands
+print `true` or `false` and exit 0. Errors still exit 255 with no stdout. Skip only
+on the expected result so errors leave the job running.
+
+```bash
 # With --any-match, only status 1 means no relevant changes. `if ! ...` also
 # catches errors, so it isn't safe for deciding whether to skip.
 result=0
