@@ -74,7 +74,7 @@ esac
 git merge-base --is-ancestor "$base" "$head"
 # Only the previous tip matters. A skipped ancestor can already be covered by it.
 skipped=$(git log --no-walk -i -E --format=%H --grep='\[(ci[ -]skip|skip[ -]ci)\]' "$base" --)
-[[ -z "$skipped" ]] || exit 1
+[[ "$skipped" == "" ]] || exit 1
 
 if [[ "$BUILDKITE_SOURCE" == webhook ]]; then
     [[ -n "${BUILDKITE_ORGANIZATION_SLUG:-}" && -n "${BUILDKITE_PIPELINE_SLUG:-}" ]] || exit 1
