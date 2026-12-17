@@ -18,7 +18,7 @@ _None._
 
 ### New Features
 
-- `check_changed_files` and `pr_changed_files` take `--unless-mentioned-in <patterns...>` with `--all-match`: a changed file only counts as matched when no file matching those patterns mentions its path or one of its directories. It catches skip lists that miss a job reading another folder's files. [#TBD]
+- `check_changed_files` and `pr_changed_files` take `--unless-mentioned-in <patterns...>` with `--all-match`: a changed file only counts as matched when no file matching those patterns mentions its path or one of its directories. It catches skip lists that miss a job reading another folder's files. [#289]
 
 ### Bug Fixes
 
