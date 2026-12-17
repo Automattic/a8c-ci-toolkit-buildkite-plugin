@@ -9,7 +9,7 @@ set -euo pipefail
 #
 # Usage:
 #   check_changed_files [--commit <ref>] [--base <ref>] [--stdout]
-#   check_changed_files [options] --all-match <patterns...>
+#   check_changed_files [options] --all-match <patterns...> [--unless-mentioned-in <patterns...>]
 #   check_changed_files [options] --any-match <patterns...>
 #
 # Options:
@@ -18,6 +18,10 @@ set -euo pipefail
 #                              commit's first parent. Both must be available locally.
 #   --all-match <patterns...>  True when every changed file matches at least one pattern.
 #   --any-match <patterns...>  True when at least one changed file matches a pattern.
+#   --unless-mentioned-in <patterns...>
+#                              With `--all-match`: a changed file still fails to match when a
+#                              file matching these patterns mentions its path, or one of its
+#                              directories, in its contents at the inspected commit.
 #   --stdout                   Print `true` or `false` and exit 0 instead of using exit status.
 #
 # Without a match mode, checks whether any files changed. Empty diffs return false
@@ -29,6 +33,7 @@ set -euo pipefail
 #   check_changed_files --all-match 'docs/*' 'README.md'
 #   check_changed_files --commit abc123 --any-match '*.swift'
 #   check_changed_files --base "$PUSH_BASE" --stdout --any-match 'src/*'
+#   check_changed_files --all-match 'docs/*' 'ios/*' --unless-mentioned-in 'android/*'
 #
 # Notes:
 #   The first-parent default covers a normal merge or squash commit's full change,
@@ -38,6 +43,13 @@ set -euo pipefail
 #   need checking, or run jobs without skipping when that base is unknown.
 #   `--base` compares two snapshots directly, not their merge base; a non-ancestor
 #   base includes differences from either side. This command does not fetch history.
+#
+#   `--unless-mentioned-in` keeps a skip list honest when one part of a repository reads
+#   another's files, such as Android tests loading fixtures from `ios/`. Only paths with
+#   at least two segments count, so `ios/Tests` and `docs/guide.md` do, `README.md` doesn't.
+#   It matches text, so it misses paths built at runtime and files a tool finds by
+#   convention (a lane in `fastlane/Fastfile`), and it counts any mention, including
+#   comments and writes. Errors are on the side of running the job.
 #
 # Returns:
 #   0: condition met; 1: condition not met (including an empty diff).
@@ -81,10 +93,46 @@ file_matches_any_pattern() {
     return 1
 }
 
+escape_ere() {
+    printf '%s' "$1" | sed -e 's/[][\\.^$*+?(){}|]/\\&/g'
+}
+
+# Whether a file matching `mention_patterns` mentions the given path, or one of its
+# directories, at the inspected commit.
+is_mentioned() {
+    local file="$1"
+    local dir="$1"
+    local path
+    local status=0
+    local needles=""
+
+    if [[ "$file" == */* ]]; then
+        needles=$(escape_ere "$file")
+    fi
+    while [[ "$dir" == */*/* ]]; do
+        dir="${dir%/*}"
+        needles="${needles:+$needles|}$(escape_ere "$dir")"
+    done
+    [[ -n "$needles" ]] || return 1
+
+    # A mention ends where the path does: `a/b/c.txt` mentions `a/b/c.txt`, not `a/b`.
+    git grep -I -E -l -z -e "(^|[^[:alnum:]_-])($needles)/?\.?(\$|[^[:alnum:]_./-])" "$commit_sha" -- > "$mentions_path" || status=$?
+    [[ "$status" -le 1 ]] || fail "could not search for mentions of '$file'."
+    while IFS= read -r -d '' path; do
+        path="${path#"$commit_sha":}"
+        if [[ "$path" != "$file" ]] && file_matches_any_pattern "$path" "${mention_patterns[@]}"; then
+            echo "'$file' or one of its directories is mentioned in '$path'" >&2
+            return 0
+        fi
+    done < "$mentions_path"
+    return 1
+}
+
 commit=HEAD
 base=""
 mode=""
 patterns=()
+mention_patterns=()
 use_stdout=false
 
 while [[ "$#" -gt 0 ]]; do
@@ -113,10 +161,22 @@ while [[ "$#" -gt 0 ]]; do
             done
             [[ "${#patterns[@]}" -gt 0 ]] || fail "must specify at least one file pattern"
             ;;
+        --unless-mentioned-in)
+            shift
+            while [[ "$#" -gt 0 && "$1" != --* ]]; do
+                mention_patterns+=("$1")
+                shift
+            done
+            [[ "${#mention_patterns[@]}" -gt 0 ]] || fail "must specify at least one file pattern after '--unless-mentioned-in'"
+            ;;
         --*) fail "unknown option '$1'." ;;
         *) fail "unexpected argument '$1'." ;;
     esac
 done
+
+if [[ "${#mention_patterns[@]}" -gt 0 && "$mode" != all-match ]]; then
+    fail "'--unless-mentioned-in' requires '--all-match'"
+fi
 
 commit_sha=$(git rev-parse --quiet --verify --end-of-options "${commit}^{commit}") || fail "could not resolve commit '$commit'."
 if [[ -z "$base" ]]; then
@@ -129,7 +189,8 @@ fi
 # Keep NUL-delimited paths intact and check Git's exit status before matching.
 # A process substitution would hide a failed diff and make it look like no changes.
 changed_files_path=$(mktemp) || fail "could not create temporary file."
-trap 'rm -f "$changed_files_path"' EXIT
+mentions_path=$(mktemp) || { rm -f "$changed_files_path"; fail "could not create temporary file."; }
+trap 'rm -f "$changed_files_path" "$mentions_path"' EXIT
 git diff-tree -r --name-only -z "$base_sha" "$commit_sha" > "$changed_files_path" || fail "could not determine changed files."
 
 changed_files=()
@@ -147,6 +208,9 @@ fi
 if [[ "$mode" == all-match ]]; then
     for file in "${changed_files[@]}"; do
         file_matches_any_pattern "$file" "${patterns[@]}" || exit_false
+        if [[ "${#mention_patterns[@]}" -gt 0 ]] && is_mentioned "$file"; then
+            exit_false
+        fi
     done
     exit_true
 else

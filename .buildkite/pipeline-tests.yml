@@ -125,6 +125,19 @@ steps:
           - github_commit_status:
               context: "check_changed_files Tests: Commit Ranges"
 
+      - label: ":git: check_changed_files Tests - Unless Mentioned In ({{matrix}})"
+        command: tests/check_changed_files/test_unless_mentioned_in.sh
+        agents:
+          queue: "{{matrix}}"
+        matrix:
+          - android
+          - default
+          - mac
+          - tumblr-metal
+        notify:
+          - github_commit_status:
+              context: "check_changed_files Tests: Unless Mentioned In"
+
   - group: ":github: pr_changed_files Tests"
     if_changed:
       - bin/{pr_changed_files,check_changed_files}
