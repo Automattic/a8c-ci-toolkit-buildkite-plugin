@@ -3,14 +3,14 @@
 require 'digest'
 require 'fileutils'
 require 'find'
-require 'json'
 require 'open3'
 require 'tmpdir'
+require_relative 'android_package'
 require_relative 'binary_inputs'
 require_relative 'package'
 require_relative 'trufflehog'
 
-# Finds credentials in what an .xcarchive, an .ipa, a built .app or a .pkg installer ships, reporting each by digest so its value never reaches the log.
+# Finds credentials in shipped app contents, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
   DETECTORS = File.join(__dir__, 'detectors.yml')
 
@@ -33,9 +33,11 @@ module ShippedSecrets
     raise ArgumentError, "Expected a .app directory: #{path}" unless File.extname(File.expand_path(path)) == '.app'
   end
 
-  # Yields the selected directory relative to the archive and returns the findings in it.
+  # Reports the selected archive contents and returns the findings in them.
   def scan_archive(archive_zip, trufflehog:, &on_root)
     Dir.mktmpdir('shipped-secrets') do |work|
+      return scan_android(archive_zip, work, trufflehog: trufflehog, &on_root) if %w[.apk .aab].include?(File.extname(archive_zip).downcase)
+
       extracted = File.join(work, 'archive')
       # Info-ZIP expands wildcards even in the archive operand. Give it a fixed, literal name.
       File.symlink(File.absolute_path(archive_zip), File.join(work, 'input.zip'))
@@ -77,7 +79,7 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def scan_tree(root, work, trufflehog:)
+  def scan_tree(root, work, trufflehog:, android: nil)
     dumps_dir = File.join(work, 'strings')
     FileUtils.mkdir_p(dumps_dir)
     values = Set.new
@@ -85,17 +87,24 @@ module ShippedSecrets
     collect = lambda do |path, value|
       each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
-    sources = prepare_dumps(root, dumps_dir, opaque: opaque, &collect)
+    paths = android&.prepare(&collect) || shipped_files(root).to_h { |file| [file, trufflehog_path(file.delete_prefix("#{root}/"))] }
+    sources = prepare_dumps(root, dumps_dir, opaque: opaque, files: paths.keys, android: !android.nil?) do |file, value|
+      collect.call(paths.fetch(file), value)
+    end
 
     exclude = File.join(work, 'exclude-binaries.txt')
     binaries = sources.values.uniq.reject { |path| xml_plist?(path) }
     File.write(exclude, binaries.map { |path| "^#{Regexp.escape(path)}$" }.join("\n"))
 
-    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
+    # A generated dump and its source share the same shipped path in findings and diagnostics.
+    sources.each { |dump, source| paths[dump] = paths.fetch(source) }
+    aliases = android ? {} : normalize_engine_paths(paths, opaque, work)
+    results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, paths: paths)
     packaged = {}
     results.each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
-      origin = sources.fetch(file, file)
+      file = aliases.fetch(file, file)
+      origin = paths.fetch(file) { raise 'TruffleHog reported a finding outside the scan inputs' }
       detector = detector_name(result)
       value = secret(result)
       if detector != 'DecodedShippedStrings'
@@ -111,12 +120,12 @@ module ShippedSecrets
         collect.call(origin, value)
       end
     end
-    confirm_archive_lines(packaged) { |file, line| collect.call(sources.fetch(file, file), line) }
-    consolidate_findings(values, root)
+    confirm_archive_lines(packaged) { |file, line| collect.call(paths.fetch(file), line) }
+    consolidate_findings(values)
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity
-  def consolidate_findings(values, root)
+  def consolidate_findings(values)
     # TruffleHog's URI digest can omit a query or part of the path. Keep its
     # existing approvals for the same HTTP credential in the same shipped file.
     uri_credentials = values.filter_map { |name, value, path| [path, http_credential(value)] if name == 'URI' }.to_set
@@ -124,17 +133,7 @@ module ShippedSecrets
       next if name == 'URLWithCredentials' && uri_credentials.include?([path, http_credential(value)])
       next if name == 'ZendeskShapedToken' && values.include?(['BareHexKey', value, path])
 
-      Finding.new(detector: name, digest: digest(value), path: path.delete_prefix("#{root}/"))
+      Finding.new(detector: name, digest: digest(value), path: path)
     end
-  end
-
-  # `Raw` holds only one part of a multi-part credential, such as an OAuth client ID without its secret.
-  def secret(result)
-    raw_v2 = result['RawV2']
-    raw_v2.is_a?(String) && !raw_v2.empty? ? raw_v2 : result.fetch('Raw')
-  end
-
-  def detector_name(result)
-    result['DetectorName'] == 'CustomRegex' ? result.dig('ExtraData', 'name') : result['DetectorName']
   end
 end

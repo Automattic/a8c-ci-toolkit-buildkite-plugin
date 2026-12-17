@@ -38,7 +38,7 @@ _None._
 
 ### New Features
 
-_None._
+- `scan_shipped_secrets` can now check Android APKs and App Bundles against an app’s shipped-credentials baseline using the Android SDK’s `aapt2`. [#280]
 
 ### Bug Fixes
 
