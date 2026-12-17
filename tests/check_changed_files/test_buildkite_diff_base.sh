@@ -78,7 +78,11 @@ assert_equal "$(cat "$repo_path/error")" '' 'A new branch needs no Git lookup fo
 expect_no_base 'Cannot override webhook' WEBHOOK='' CI_CHANGED_FILES_BASE=base
 
 echo '--- PRs and recovery builds'
+# A release backmerge may need to compare a version file with the PR target itself.
+target=$(git commit-tree "$base^{tree}" -p "$base" -m 'Advance the PR target')
+git push origin "$target:refs/heads/base"
 assert_command_result 0 "$base" 'PR merge base' env BUILDKITE_BRANCH=feature BUILDKITE_PULL_REQUEST=123 buildkite_diff_base
+assert_equal "$(git rev-parse FETCH_HEAD)" "$target" 'FETCH_HEAD holds the latest PR target'
 expect_no_base 'Unknown PR target' BUILDKITE_PULL_REQUEST=123 BUILDKITE_PULL_REQUEST_BASE_BRANCH=missing
 expect_no_base 'Tag' BUILDKITE_TAG=v1
 expect_no_base 'Non-default branch' BUILDKITE_PIPELINE_DEFAULT_BRANCH=develop

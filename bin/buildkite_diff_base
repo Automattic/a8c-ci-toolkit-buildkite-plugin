@@ -6,8 +6,8 @@ set -euo pipefail
 #
 # Description:
 #   Find the commit to compare with `HEAD` once per pipeline upload. Webhook PRs
-#   use their merge base. Default-branch pushes use the previous tip from
-#   the push webhook, including every commit pushed together.
+#   use their merge base and leave the fetched PR target in FETCH_HEAD.
+#   Default-branch pushes use the previous tip from the webhook to cover the whole push.
 #
 # Usage:
 #   buildkite_diff_base
