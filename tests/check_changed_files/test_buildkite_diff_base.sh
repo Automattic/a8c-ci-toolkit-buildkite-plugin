@@ -32,7 +32,7 @@ chmod +x "$repo_path/bin/buildkite-agent"
 export PATH="$repo_path/bin:$PATH"
 export BUILDKITE_BRANCH=main BUILDKITE_PIPELINE_DEFAULT_BRANCH=main BUILDKITE_SOURCE=webhook
 export BUILDKITE_PULL_REQUEST=false BUILDKITE_PULL_REQUEST_BASE_BRANCH=base
-unset BUILDKITE_TAG CI_CHANGED_FILES_BASE AGENT_EXIT
+unset BUILDKITE_TAG CI_CHANGED_FILES_BASE CI_FULL_BUILD AGENT_EXIT
 
 WEBHOOK=$(jq -nc --arg before "$base" --arg after "$head" \
     '{ref:"refs/heads/main", forced:false, before:$before, after:$after}')
@@ -68,8 +68,10 @@ assert_command_result 0 '' 'README alone in a separate push' check_changed_files
 
 expect_no_base 'Missing metadata' WEBHOOK=''
 expect_no_base 'Metadata command failed after printing data' AGENT_EXIT=1
-reject_webhook 'Force push' '.forced = true'
-reject_webhook 'Missing forced flag' 'del(.forced)'
+expect_no_base 'Full push build' CI_FULL_BUILD=1
+assert_command_result 0 "$base" 'An override cannot shorten a push' env CI_CHANGED_FILES_BASE=HEAD^ buildkite_diff_base
+assert_command_result 0 "$base" 'Only the verified range matters' env WEBHOOK="$(jq 'del(.forced)' <<< "$WEBHOOK")" buildkite_diff_base
+expect_no_base 'Multiple payloads' WEBHOOK="$WEBHOOK$WEBHOOK"
 reject_webhook 'Wrong branch' '.ref = "refs/heads/other"'
 reject_webhook 'Checkout moved' '.after = .before'
 reject_webhook 'Invalid tip' '.before = "HEAD^"'
@@ -87,23 +89,27 @@ expect_no_base 'Unknown PR target' BUILDKITE_PULL_REQUEST=123 BUILDKITE_PULL_REQ
 expect_no_base 'Tag' BUILDKITE_TAG=v1
 expect_no_base 'Non-default branch' BUILDKITE_PIPELINE_DEFAULT_BRANCH=develop
 expect_no_base 'Missing PR context' BUILDKITE_PULL_REQUEST=''
-expect_no_base 'Manual build' BUILDKITE_SOURCE=ui CI_CHANGED_FILES_BASE=base
+expect_no_base 'Full PR build' BUILDKITE_PULL_REQUEST=123 CI_FULL_BUILD=1
 expect_no_base 'Scheduled build' BUILDKITE_SOURCE=schedule CI_CHANGED_FILES_BASE=base
 expect_no_base 'Triggered PR' BUILDKITE_SOURCE=trigger_job BUILDKITE_PULL_REQUEST=123 CI_CHANGED_FILES_BASE=base
-for source in api trigger_job; do
+for source in ui api trigger_job; do
     expect_no_base "No recovery base for $source" BUILDKITE_SOURCE="$source"
+    expect_no_base "Full build takes priority for $source" BUILDKITE_SOURCE="$source" CI_FULL_BUILD=1 CI_CHANGED_FILES_BASE=HEAD^
+    expect_no_base "Recovery outside the default branch for $source" BUILDKITE_SOURCE="$source" BUILDKITE_BRANCH=release CI_CHANGED_FILES_BASE=HEAD^
     assert_command_result 0 "$code" "Explicit base for $source" env BUILDKITE_SOURCE="$source" CI_CHANGED_FILES_BASE=HEAD^ buildkite_diff_base
 done
 
-export BUILDKITE_SOURCE=api
 unrelated=$(git commit-tree 'HEAD^{tree}' -p base -m 'Divergent branch')
+reject_webhook 'Rewritten history' ".forced = true | .before = \"$unrelated\""
+reject_webhook 'Unavailable commit' '.before = "e"*40'
+export BUILDKITE_SOURCE=api
 expect_no_base 'Divergent commit' CI_CHANGED_FILES_BASE="$unrelated"
 expect_no_base 'Identical tip' CI_CHANGED_FILES_BASE=HEAD
 expect_no_base 'Missing history' CI_CHANGED_FILES_BASE=missing
-for marker in '[ci skip]' '[Skip CI]' '[skip-ci]' '[CI-SKIP]'; do
-    git commit --allow-empty -m 'Previous push' -m "$marker"
-    git commit --allow-empty -m 'Next push'
-    expect_no_base "Previous commit has $marker" CI_CHANGED_FILES_BASE=HEAD^
-done
-assert_command_result 0 "$(git rev-parse HEAD~2)" 'An older skip marker does not disqualify a later tip' \
-    env CI_CHANGED_FILES_BASE=HEAD~2 buildkite_diff_base
+
+git commit --allow-empty -m '[skip ci] Bump build number'
+previous=$(git rev-parse HEAD)
+git commit --allow-empty -m 'Next push'
+WEBHOOK=$(jq --arg before "$previous" --arg after "$(git rev-parse HEAD)" '.before = $before | .after = $after' <<< "$WEBHOOK")
+assert_command_result 0 "$previous" 'A previous skip marker does not change the push range' \
+    env BUILDKITE_SOURCE=webhook buildkite_diff_base

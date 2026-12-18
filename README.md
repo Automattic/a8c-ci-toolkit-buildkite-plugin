@@ -103,7 +103,7 @@ or an explicit `--commit` / `--base`. See their script headers for options and m
 For skip decisions, a first-parent diff can miss code pushed just before a README
 commit. Run [`buildkite_diff_base`](bin/buildkite_diff_base) once at pipeline upload
 and reuse the result with `check_changed_files --base` for each job. Keep your
-pipeline selection, full-build overrides and file patterns in the app.
+pipeline selection and file patterns in the app.
 
 ```bash
 # In .buildkite/shared-pipeline-vars, after checking that skips are allowed
@@ -124,13 +124,21 @@ export SKIP_BUILD SKIP_LINT
 The first `check_changed_files` makes sure the diff is nonempty. Without it,
 `--any-match` would also report `false` for an empty diff.
 
-Webhook PRs use the PR merge base. On a default-branch push the helper verifies
-the webhook against the checkout and uses the previous tip. A force push,
-a missing ancestor or a CI-skip marker on the previous tip means a full run.
+Webhook PRs use the PR merge base. Default-branch pushes compare the webhook's
+previous tip with the checkout. This covers every commit in the push, even when
+the last one only changes docs. A missing or mismatched webhook or a previous
+tip outside the checkout's history means a full run.
 
-The range covers only this push. If the previous build failed or was canceled,
-run a full build manually or supply a known-good ancestor in `CI_CHANGED_FILES_BASE`
-on an API or triggered build.
+- Set `CI_FULL_BUILD=1` to disable file-based skips on any build. This takes
+  precedence over `CI_CHANGED_FILES_BASE`.
+- For a manual, API or triggered build on the default branch, set
+  `CI_CHANGED_FILES_BASE` to a known-good ancestor available in the checkout
+  to check everything since then. Otherwise these builds run in full.
+  Webhooks ignore this setting. Tags and scheduled builds always run in full.
+
+The helper does not inspect earlier builds or commit messages. If a previous
+push was skipped, failed or was canceled, use a full run or an explicit base
+to include its changes.
 
 When checking files, `pr_changed_files` and `check_changed_files` return 0 for a
 match, 1 for no match and 255 on error. Use `--stdout` to distinguish `false`

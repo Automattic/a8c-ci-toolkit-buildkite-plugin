@@ -13,9 +13,9 @@ set -euo pipefail
 #   buildkite_diff_base
 #
 # Environment:
-#   Uses the Buildkite job environment. For API and triggered recovery builds,
-#   set `CI_CHANGED_FILES_BASE` to a known-good ancestor available locally.
-#   The helper does not check the outcome of previous builds.
+#   Set `CI_FULL_BUILD=1` to disable file-based skips, including on PRs.
+#   On manual, API or triggered default-branch builds, `CI_CHANGED_FILES_BASE`
+#   can specify a known-good ancestor. Webhooks always use their own range.
 #
 # Example:
 #   base=$(buildkite_diff_base) || base=''
@@ -25,7 +25,7 @@ set -euo pipefail
 #
 # Returns:
 #   0 with a commit SHA on stdout. On any non-zero exit, stdout is empty.
-#   Run all checks in that case. Keep pipeline and full-build overrides in the caller.
+#   Run all checks in that case. Keep pipeline-specific rules in the caller.
 #
 # Requirements:
 #   Bash 3.2+, `git` 2.30+, `buildkite-agent` and `jq` on macOS or Linux.
@@ -35,7 +35,7 @@ if [[ $# -ne 0 ]]; then
     exit 1
 fi
 
-[[ -z "${BUILDKITE_TAG:-}" ]] || exit 1
+[[ "${CI_FULL_BUILD:-}" != 1 && -z "${BUILDKITE_TAG:-}" ]] || exit 1
 if [[ "${BUILDKITE_SOURCE:-}" == webhook && "${BUILDKITE_PULL_REQUEST:-}" =~ ^[0-9]+$ ]]; then
     exec "$(dirname "${BASH_SOURCE[0]}")/pr_changed_files" --print-base
 fi
@@ -47,14 +47,14 @@ head=$(git rev-parse --verify HEAD)
 case "${BUILDKITE_SOURCE:-}" in
     webhook)
         base=$(buildkite-agent meta-data get buildkite:webhook |
-            jq -ers --arg head "$head" --arg branch "$BUILDKITE_BRANCH" '
+            jq -ers --arg head "$head" --arg ref "refs/heads/$BUILDKITE_BRANCH" '
                 select(length == 1) | .[0]
-                | select(.ref == "refs/heads/\($branch)" and .after == $head and .forced == false)
+                | select(.ref == $ref and .after == $head)
                 | .before | strings
                 | select(. != ("0" * 40) and test("^[0-9a-f]{40}\\z"))
             ')
         ;;
-    api|trigger_job)
+    ui|api|trigger_job)
         [[ -n "${CI_CHANGED_FILES_BASE:-}" ]] || exit 1
         base=$(git rev-parse --quiet --verify --end-of-options "${CI_CHANGED_FILES_BASE}^{commit}")
         ;;
@@ -63,8 +63,4 @@ esac
 
 [[ "$base" != "$head" ]] || exit 1
 git merge-base --is-ancestor "$base" "$head"
-# Only the previous tip matters. A skipped ancestor can already be covered by it.
-skipped=$(git log --no-walk -i -E --format=%H --grep='\[(ci[ -]skip|skip[ -]ci)\]' "$base" --)
-[[ "$skipped" == "" ]] || exit 1
-
 echo "$base"
