@@ -100,8 +100,7 @@ Each baseline entry requires `detector`, `reason`, and either `digest` or `path`
 [`check_changed_files`](bin/check_changed_files) checks `HEAD` against its first parent,
 or an explicit `--commit` / `--base`. See their script headers for options and matching rules.
 
-For skip decisions, a first-parent diff can miss code pushed just before a README
-commit. Run [`buildkite_diff_base`](bin/buildkite_diff_base) once at pipeline upload
+Run [`buildkite_diff_base`](bin/buildkite_diff_base) once at pipeline upload
 and reuse the result with `check_changed_files --base` for each job. Keep your
 pipeline selection and file patterns in the app.
 
@@ -124,10 +123,34 @@ export SKIP_BUILD SKIP_LINT
 The first `check_changed_files` makes sure the diff is nonempty. Without it,
 `--any-match` would also report `false` for an empty diff.
 
-Webhook PRs use the PR merge base. Default-branch pushes compare the webhook's
-previous tip with the checkout. This covers every commit in the push, even when
-the last one only changes docs. A missing or mismatched webhook or a previous
-tip outside the checkout's history means a full run.
+When checking files, `pr_changed_files` and `check_changed_files` return 0 for a
+match, 1 for no match and 255 on error. Use `--stdout` to distinguish `false`
+from an error. Both `true` and `false` exit 0. Errors still exit 255 with no output
+on stdout.
+
+### Why read the webhook for pushes?
+
+For PRs, `pr_changed_files` fetches the branch named by
+`BUILDKITE_PULL_REQUEST_BASE_BRANCH` and finds its merge base with `HEAD`.
+It doesn't need the webhook payload.
+
+On the default branch, [`BUILDKITE_COMMIT`](https://buildkite.com/docs/pipelines/configure/environment-variables#BUILDKITE_COMMIT)
+tells us where the push ended. Git history alone can't tell us which commits
+arrived together. We use `jq` to read the branch's previous tip from the
+`before` field in [GitHub's push payload](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push).
+
+Suppose the history is `A → B → C`. Commit `B` changes `app.swift` and `C`
+only edits `README.md`. In both cases below, `HEAD^1` is `B`.
+
+| What arrived in this push | `before` | Files CI checks |
+| --- | --- | --- |
+| `B` and `C` together | `A` | `app.swift` and `README.md` |
+| Just `C` | `B` | `README.md` |
+
+Using `HEAD^1` would miss the app change in the first case. If we can't
+verify the push range, we run all checks.
+
+### Full builds and recovery
 
 - Set `CI_FULL_BUILD=1` to disable file-based skips on any build. This takes
   precedence over `CI_CHANGED_FILES_BASE`.
@@ -139,11 +162,6 @@ tip outside the checkout's history means a full run.
 The helper does not inspect earlier builds or commit messages. If a previous
 push was skipped, failed or was canceled, use a full run or an explicit base
 to include its changes.
-
-When checking files, `pr_changed_files` and `check_changed_files` return 0 for a
-match, 1 for no match and 255 on error. Use `--stdout` to distinguish `false`
-from an error. Both `true` and `false` exit 0. Errors still exit 255 with no output
-on stdout.
 
 ## Developing
 

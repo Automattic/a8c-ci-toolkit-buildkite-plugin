@@ -5,9 +5,10 @@ set -euo pipefail
 # Script: buildkite_diff_base
 #
 # Description:
-#   Find the commit to compare with `HEAD` once per pipeline upload. Webhook PRs
-#   use their merge base and leave the fetched PR target in FETCH_HEAD.
-#   Default-branch pushes use the previous tip from the webhook to cover the whole push.
+#   Find the commit to compare with `HEAD` once per pipeline upload.
+#   For PRs, `pr_changed_files` fetches `BUILDKITE_PULL_REQUEST_BASE_BRANCH`
+#   into `FETCH_HEAD` and returns the merge base. Default-branch pushes use
+#   the previous branch tip from the webhook.
 #
 # Usage:
 #   buildkite_diff_base
@@ -46,6 +47,8 @@ fi
 head=$(git rev-parse --verify HEAD)
 case "${BUILDKITE_SOURCE:-}" in
     webhook)
+        # `HEAD^1` can be part of the same push. Use `before` to cover the whole
+        # push, but only if `ref` and `after` match the branch and checkout.
         base=$(buildkite-agent meta-data get buildkite:webhook |
             jq -ers --arg head "$head" --arg ref "refs/heads/$BUILDKITE_BRANCH" '
                 select(length == 1) | .[0]
