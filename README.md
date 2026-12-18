@@ -100,31 +100,68 @@ Each baseline entry requires `detector`, `reason`, and either `digest` or `path`
 [`check_changed_files`](bin/check_changed_files) checks `HEAD` against its first parent,
 or an explicit `--commit` / `--base`. See their script headers for options and matching rules.
 
-For trunk builds, the default does **not** cover earlier commits from a multi-commit push
-or rebase merge, or from a previous build that was skipped, canceled or failed. The next
-build could skip jobs for changes that remain untested or failing. Supply a `--base`
-covering those changes, or run jobs without skipping.
-
-Both commands return 0 when the condition holds (any files changed, or the requested
-patterns matched), 1 when it doesn't, and 255 on errors. `--stdout` prints `true`/`false`
-and exits 0 for either result; errors still exit 255 with no stdout. Skip only on the
-expected result, so errors leave the job running:
+Run [`buildkite_diff_base`](bin/buildkite_diff_base) once at pipeline upload
+and reuse the result with `check_changed_files --base` for each job. Keep your
+pipeline selection and file patterns in the app.
 
 ```bash
-# Skip only when every changed path is known to be irrelevant to this job.
-if check_changed_files --all-match 'docs/*' 'README.md'; then
-  exit 0
+# In .buildkite/shared-pipeline-vars, after checking that skips are allowed
+SKIP_BUILD=false
+SKIP_LINT=false
+if base=$(buildkite_diff_base) &&
+   check_changed_files --base "$base"; then
+  if check_changed_files --base "$base" --all-match 'docs/*' 'README.md'; then
+    SKIP_BUILD='Only docs changed'
+  fi
+  if swift=$(check_changed_files --base "$base" --stdout --any-match '*.swift') && [[ "$swift" == false ]]; then
+    SKIP_LINT='No Swift changes'
+  fi
 fi
-
-# With --any-match, only status 1 means no relevant changes. `if ! ...` also
-# catches errors, so it isn't safe for deciding whether to skip.
-result=0
-pr_changed_files --any-match 'src/*' || result=$?
-if [[ "$result" -eq 1 ]]; then
-  exit 0
-fi
-# Continue with the job on a match or an error.
+export SKIP_BUILD SKIP_LINT
 ```
+
+The first `check_changed_files` makes sure the diff is nonempty. Without it,
+`--any-match` would also report `false` for an empty diff.
+
+When checking files, `pr_changed_files` and `check_changed_files` return 0 for a
+match, 1 for no match and 255 on error. Use `--stdout` to distinguish `false`
+from an error. Both `true` and `false` exit 0. Errors still exit 255 with no output
+on stdout.
+
+### Why read the webhook for pushes?
+
+For PRs, `pr_changed_files` fetches the branch named by
+`BUILDKITE_PULL_REQUEST_BASE_BRANCH` and finds its merge base with `HEAD`.
+It doesn't need the webhook payload.
+
+On the default branch, [`BUILDKITE_COMMIT`](https://buildkite.com/docs/pipelines/configure/environment-variables#BUILDKITE_COMMIT)
+tells us where the push ended. Git history alone can't tell us which commits
+arrived together. We use `jq` to read the branch's previous tip from the
+`before` field in [GitHub's push payload](https://docs.github.com/en/webhooks/webhook-events-and-payloads#push).
+
+Suppose the history is `A → B → C`. Commit `B` changes `app.swift` and `C`
+only edits `README.md`. In both cases below, `HEAD^1` is `B`.
+
+| What arrived in this push | `before` | Files CI checks |
+| --- | --- | --- |
+| `B` and `C` together | `A` | `app.swift` and `README.md` |
+| Just `C` | `B` | `README.md` |
+
+Using `HEAD^1` would miss the app change in the first case. If we can't
+verify the push range, we run all checks.
+
+### Full builds and recovery
+
+- Set `CI_FULL_BUILD=1` to disable file-based skips on any build. This takes
+  precedence over `CI_CHANGED_FILES_BASE`.
+- For a manual, API or triggered build on the default branch, set
+  `CI_CHANGED_FILES_BASE` to a known-good ancestor available in the checkout
+  to check everything since then. Otherwise these builds run in full.
+  Webhooks ignore this setting. Tags and scheduled builds always run in full.
+
+The helper does not inspect earlier builds or commit messages. If a previous
+push was skipped, failed or was canceled, use a full run or an explicit base
+to include its changes.
 
 ## Developing
 

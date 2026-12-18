@@ -1,0 +1,69 @@
+#!/usr/bin/env bash
+
+set -euo pipefail
+
+# Script: buildkite_diff_base
+#
+# Description:
+#   Find the commit to compare with `HEAD` once per pipeline upload.
+#   For PRs, `pr_changed_files` fetches `BUILDKITE_PULL_REQUEST_BASE_BRANCH`
+#   into `FETCH_HEAD` and returns the merge base. Default-branch pushes use
+#   the previous branch tip from the webhook.
+#
+# Usage:
+#   buildkite_diff_base
+#
+# Environment:
+#   Set `CI_FULL_BUILD=1` to disable file-based skips, including on PRs.
+#   On manual, API or triggered default-branch builds, `CI_CHANGED_FILES_BASE`
+#   can specify a known-good ancestor. Webhooks always use their own range.
+#
+# Example:
+#   base=$(buildkite_diff_base) || base=''
+#   if [[ -n "$base" ]] && check_changed_files --base "$base" --all-match 'docs/*'; then
+#       echo 'Only docs changed'
+#   fi
+#
+# Returns:
+#   0 with a commit SHA on stdout. On any non-zero exit, stdout is empty.
+#   Run all checks in that case. Keep pipeline-specific rules in the caller.
+#
+# Requirements:
+#   Bash 3.2+, `git` 2.30+, `buildkite-agent` and `jq` on macOS or Linux.
+
+if [[ $# -ne 0 ]]; then
+    echo 'Usage: buildkite_diff_base' >&2
+    exit 1
+fi
+
+[[ "${CI_FULL_BUILD:-}" != 1 && -z "${BUILDKITE_TAG:-}" ]] || exit 1
+if [[ "${BUILDKITE_SOURCE:-}" == webhook && "${BUILDKITE_PULL_REQUEST:-}" =~ ^[0-9]+$ ]]; then
+    exec "$(dirname "${BASH_SOURCE[0]}")/pr_changed_files" --print-base
+fi
+
+[[ "${BUILDKITE_PULL_REQUEST:-}" == false && -n "${BUILDKITE_BRANCH:-}" &&
+    "$BUILDKITE_BRANCH" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-}" ]] || exit 1
+
+head=$(git rev-parse --verify HEAD)
+case "${BUILDKITE_SOURCE:-}" in
+    webhook)
+        # `HEAD^1` can be part of the same push. Use `before` to cover the whole
+        # push, but only if `ref` and `after` match the branch and checkout.
+        base=$(buildkite-agent meta-data get buildkite:webhook |
+            jq -ers --arg head "$head" --arg ref "refs/heads/$BUILDKITE_BRANCH" '
+                select(length == 1) | .[0]
+                | select(.ref == $ref and .after == $head)
+                | .before | strings
+                | select(. != ("0" * 40) and test("^[0-9a-f]{40}\\z"))
+            ')
+        ;;
+    ui|api|trigger_job)
+        [[ -n "${CI_CHANGED_FILES_BASE:-}" ]] || exit 1
+        base=$(git rev-parse --quiet --verify --end-of-options "${CI_CHANGED_FILES_BASE}^{commit}")
+        ;;
+    *) exit 1 ;;
+esac
+
+[[ "$base" != "$head" ]] || exit 1
+git merge-base --is-ancestor "$base" "$head"
+echo "$base"
