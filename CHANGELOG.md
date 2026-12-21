@@ -38,7 +38,7 @@ _None._
 
 ### New Features
 
-- Add `buildkite_diff_base` to pick a comparison commit for PRs and verified default-branch pushes. `pr_changed_files --print-base` prints the PR merge base. [#290]
+_None._
 
 ### Bug Fixes
 
@@ -46,7 +46,17 @@ _None._
 
 ### Internal Changes
 
-- Upload the helpers tests through `buildkite-pipeline-upload`. [#286]
+_None._
+
+## 8.4.0
+
+### New Features
+
+- Add `buildkite_diff_base` to pick a comparison commit for PRs and verified default-branch pushes. `pr_changed_files --print-base` prints the PR merge base. [#290]
+
+### Internal Changes
+
+- Upload the helper tests through `buildkite-pipeline-upload`. [#286]
 
 ## 8.3.1
 
