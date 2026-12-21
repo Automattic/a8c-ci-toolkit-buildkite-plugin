@@ -67,6 +67,18 @@ context 'scan_shipped_secrets building blocks' do
     end
   end
 
+  it 'discards a value only when chunks that cut its word account for every report' do
+    edge = ShippedSecrets::CHUNK_SIZE + ShippedSecrets::PEEK_SIZE
+    cut_at_end = "#{' ' * (edge - 5)}valueTail"
+    cut_at_start = "#{' ' * (ShippedSecrets::CHUNK_SIZE - 4)}Headvalue "
+
+    expect(ShippedSecrets.cut_word?(cut_at_end, 'value', 1)).to be true
+    expect(ShippedSecrets.cut_word?(cut_at_start, 'value', 1)).to be true
+    expect(ShippedSecrets.cut_word?(cut_at_end, 'value', 2)).to be false
+    expect(ShippedSecrets.cut_word?(" #{cut_at_end}", 'value', 1)).to be false
+    expect(ShippedSecrets.cut_word?("#{cut_at_end} value", 'value', 1)).to be false
+  end
+
   it 'retains an engine finding when a packaged resource cannot be confirmed' do
     path = write(dir, 'resource.zip', "PK\x03\x04truncated")
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
@@ -726,6 +738,48 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/WithKey.zip",
                               '0 approved finding(s), 1 not in the baseline.')
     expect(output).not_to include(key)
+  end
+
+  context 'with a word that crosses the end of a chunk' do
+    let(:symbol) { '$s6Sodium9SecretBoxVAA14NonceGeneratorAAMc' }
+    let(:fragment) { symbol[1, 32] }
+    let(:app) { File.join(dir, 'demo.app') }
+
+    # Text in which the first chunk ends after the first `size` characters of `word`.
+    def cut_after(size, word)
+      lead = "SecretBox\n"
+      padding = ShippedSecrets::CHUNK_SIZE + ShippedSecrets::PEEK_SIZE - size - lead.size
+      "#{'filler text '.ljust(padding - 1, '. ')}\n#{lead}#{word}\n#{"more filler\n" * 2000}"
+    end
+
+    it 'ignores the part of a symbol that looks like a credential' do
+      text = "#{cut_after(33, symbol)}SecretBox\n#{symbol}\n"
+      write(app, 'symbols.txt', text)
+      write(app, 'demo', ShippedSecretsFixtures::MACH_O_HEADER + text.tr("\n", "\0").b)
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(0), output
+      expect(output).to include('0 approved finding(s), 0 not in the baseline.')
+    end
+
+    it 'reports the same value when it is a whole word at the edge' do
+      write(app, 'symbols.txt', cut_after(32, fragment))
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  Box  #{ShippedSecrets.digest(fragment)}  demo.app/symbols.txt")
+    end
+
+    it 'reports the value when it is also a whole word elsewhere in the file' do
+      write(app, 'symbols.txt', "#{cut_after(33, symbol)}SecretBox\n#{fragment}\n")
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  Box  #{ShippedSecrets.digest(fragment)}  demo.app/symbols.txt")
+    end
   end
 
   it 'finds the same complete line in plain and UTF-16 resources' do

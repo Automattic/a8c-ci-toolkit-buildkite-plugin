@@ -7,6 +7,7 @@ require 'json'
 require 'open3'
 require 'tmpdir'
 require_relative 'binary_inputs'
+require_relative 'chunk_edges'
 require_relative 'package'
 require_relative 'trufflehog'
 
@@ -93,7 +94,7 @@ module ShippedSecrets
 
     results = run_trufflehog(trufflehog, root, dumps_dir, exclude: exclude, sources: sources)
     packaged = {}
-    results.each do |result|
+    reject_cut_words(results, opaque: opaque).each do |result|
       file = result.dig('SourceMetadata', 'Data', 'Filesystem', 'file')
       origin = sources.fetch(file, file)
       detector = detector_name(result)

@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-_None._
+- `scan_shipped_secrets` no longer reports part of a longer word, such as a Swift symbol, that TruffleHog cut at the edge of a chunk. [#292]
 
 ### Internal Changes
 
