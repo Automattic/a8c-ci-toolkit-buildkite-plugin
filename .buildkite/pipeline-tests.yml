@@ -106,14 +106,18 @@ steps:
 
   - group: ":git: check_changed_files Tests"
     if_changed:
+      - bin/buildkite_diff_base
       - bin/check_changed_files
+      - bin/pr_changed_files
       - tests/check_changed_files/**
       - tests/pr_changed_files/test_helpers.sh
       - .buildkite/pipeline-tests.yml
       - .buildkite/shared-pipeline-vars
     steps:
       - label: ":git: check_changed_files Tests - Commit Ranges ({{matrix}})"
-        command: tests/check_changed_files/test_commit_ranges.sh
+        command:
+          - tests/check_changed_files/test_commit_ranges.sh
+          - tests/check_changed_files/test_buildkite_diff_base.sh
         agents:
           queue: "{{matrix}}"
         matrix:
