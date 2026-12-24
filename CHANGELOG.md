@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-_None._
+- `scan_shipped_secrets` filters false positives at TruffleHog chunk boundaries for detectors configured to match fixed-length words. [#292]
 
 ### Internal Changes
 

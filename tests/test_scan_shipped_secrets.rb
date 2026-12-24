@@ -67,6 +67,48 @@ context 'scan_shipped_secrets building blocks' do
     end
   end
 
+  it 'discards a value only when chunks that cut its word account for every report' do
+    edge = ShippedSecrets::CHUNK_SIZE + ShippedSecrets::PEEK_SIZE
+    cut_at_end = "#{' ' * (edge - 5)}valueTail"
+    cut_at_start = "#{' ' * (ShippedSecrets::CHUNK_SIZE - 4)}Headvalue"
+
+    overlap = 'a' * ShippedSecrets::PEEK_SIZE
+    expect(ShippedSecrets.cut_word?("#{' ' * ShippedSecrets::CHUNK_SIZE}#{overlap}Tail", overlap, 1)).to be false
+    expect(ShippedSecrets.cut_word?(cut_at_end, 'value', 1)).to be true
+    expect(ShippedSecrets.cut_word?(cut_at_start, 'value', 1)).to be true
+    expect(ShippedSecrets.cut_word?("#{cut_at_start}Tail", 'value', 1)).to be false
+    expect(ShippedSecrets.cut_word?(cut_at_end, 'value', 2)).to be false
+    expect(ShippedSecrets.cut_word?(" #{cut_at_end}", 'value', 1)).to be false
+    expect(ShippedSecrets.cut_word?("#{cut_at_end} value", 'value', 1)).to be false
+  end
+
+  it 'leaves unpacked and decoded matches alone even when the original bytes line up with a cut' do
+    value = 'a' * 32
+    padding = ShippedSecrets::CHUNK_SIZE + ShippedSecrets::PEEK_SIZE - value.size
+    path = write(dir, 'resource', "#{' ' * padding}#{value}Tail")
+    plain = { 'DetectorName' => 'Box', 'DecoderName' => 'PLAIN', 'Raw' => value,
+              'SourceMetadata' => { 'Data' => { 'Filesystem' => { 'file' => path } } } }
+    decoded = plain.merge('DecoderName' => 'BASE64')
+
+    expect(ShippedSecrets.reject_cut_words([plain, decoded])).to eq([decoded])
+    expect(ShippedSecrets.reject_cut_words([plain], opaque: Set[path])).to eq([plain])
+  end
+
+  it 'keeps unlisted detectors and unexpected match lengths at a chunk edge' do
+    value = 'a' * 32
+    at_edge = lambda do |raw|
+      path = write(dir, "resource-#{raw.size}", "#{' ' * (ShippedSecrets::CHUNK_SIZE - 1)}Z#{raw} ")
+      { 'DetectorName' => 'Box', 'DecoderName' => 'PLAIN', 'Raw' => raw,
+        'SourceMetadata' => { 'Data' => { 'Filesystem' => { 'file' => path } } } }
+    end
+    result = at_edge.call(value)
+    unknown = result.merge('DetectorName' => 'Other')
+    shorter = at_edge.call(value.chop)
+    combined = result.merge('RawV2' => "#{value}:second-part")
+
+    expect(ShippedSecrets.reject_cut_words([result, unknown, shorter, combined])).to eq([unknown, shorter, combined])
+  end
+
   it 'retains an engine finding when a packaged resource cannot be confirmed' do
     path = write(dir, 'resource.zip', "PK\x03\x04truncated")
     key = ShippedSecretsFixtures::FAKE_HEX_KEY
@@ -726,6 +768,108 @@ context 'scan_shipped_secrets with TruffleHog' do
     expect(output).to include("UNAPPROVED  BareHexKey  #{ShippedSecrets.digest(key)}  demo.app/WithKey.zip",
                               '0 approved finding(s), 1 not in the baseline.')
     expect(output).not_to include(key)
+  end
+
+  context 'with a word that crosses a chunk boundary' do
+    let(:symbol) { '$s6Sodium9SecretBoxVAA14NonceGeneratorAAMc' }
+    let(:fragment) { symbol[1, 32] }
+    let(:app) { File.join(dir, 'demo.app') }
+
+    # Text in which the first chunk ends after the first `size` characters of `word`.
+    def cut_after(size, word)
+      lead = "SecretBox\n"
+      padding = ShippedSecrets::CHUNK_SIZE + ShippedSecrets::PEEK_SIZE - size - lead.size
+      "#{'filler text '.ljust(padding - 1, '. ')}\n#{lead}#{word}\n#{"more filler\n" * 2000}"
+    end
+
+    it 'keeps the only JWT report when the token is longer than the overlap' do
+      # Synthetic claims and a dummy signature. Only the first chunk sees the header.
+      data = Array.new(36) { |i| Digest::SHA256.hexdigest("fixture #{i}") }.join
+      parts = [{ alg: 'RS256', typ: 'JWT' }, { sub: 'demo-user', data: data }]
+      encoded = parts.map { |part| [part.to_json].pack('m0').tr('+/', '-_').delete('=') }
+      prefix = (encoded + [Digest::SHA256.hexdigest('synthetic JWT fixture')]).join('.')
+      write(app, 'long.txt', cut_after(prefix.bytesize, "#{prefix}Tail"))
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  JWT  #{ShippedSecrets.digest(prefix)}  demo.app/long.txt")
+    end
+
+    it 'keeps a Square key even if only the previous chunk includes its keyword' do
+      key = "EAAA#{Digest::SHA256.hexdigest('synthetic square')[0, 60]}"
+      label = 'square_'
+      write(app, 'square.txt', "#{' '.ljust(ShippedSecrets::CHUNK_SIZE - label.size, '. ')}#{label}#{key}\n")
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  Square  #{ShippedSecrets.digest(key)}  demo.app/square.txt")
+    end
+
+    it 'keeps a Stripe match that the detector also accepts inside a word' do
+      key = "sk_live_#{Digest::SHA256.hexdigest('synthetic edge fixture')[0, 24]}"
+      write(app, 'stripe.txt', cut_after(key.size, "#{key}_tail"))
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  Stripe  #{ShippedSecrets.digest(key)}  demo.app/stripe.txt")
+    end
+
+    # Confirm the real engine still cuts the fixture at the expected offset.
+    def raw_matches(detector, value)
+      dumps = File.join(dir, 'dumps')
+      Dir.mkdir(dumps)
+      binary = File.join(app, 'demo')
+      ShippedSecrets.dump_strings(binary, File.join(dumps, 'demo.txt')) if File.file?(binary)
+      raw = ShippedSecrets.run_trufflehog('trufflehog', app, dumps, exclude: write(dir, 'exclude', '/demo$'), sources: {})
+      raw.filter_map do |row|
+        File.basename(row.dig('SourceMetadata', 'Data', 'Filesystem', 'file')) if ShippedSecrets.detector_name(row) == detector && row['Raw'] == value
+      end
+    end
+
+    it 'ignores a Zendesk-shaped suffix created at the start of a chunk' do
+      suffix = ShippedSecretsFixtures::FAKE_TOKEN
+      text = "#{' '.ljust(ShippedSecrets::CHUNK_SIZE - 1, '. ')}Z#{suffix} zendesk\n"
+      write(app, 'suffix.txt', text)
+      expect(raw_matches('ZendeskShapedToken', suffix)).to eq(['suffix.txt'])
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(0), output
+    end
+
+    it 'ignores the part of a symbol that looks like a credential' do
+      text = "#{cut_after(33, symbol)}SecretBox\n#{symbol}\n"
+      write(app, 'symbols.txt', text)
+      write(app, 'demo', ShippedSecretsFixtures::MACH_O_HEADER + text.tr("\n", "\0").b)
+
+      expect(raw_matches('Box', fragment)).to contain_exactly('symbols.txt', 'demo.txt')
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(0), output
+      expect(output).to include('0 approved finding(s), 0 not in the baseline.')
+    end
+
+    it 'reports the same value when it is a whole word at the edge' do
+      write(app, 'symbols.txt', cut_after(32, fragment))
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  Box  #{ShippedSecrets.digest(fragment)}  demo.app/symbols.txt")
+    end
+
+    it 'reports the value when it is also a whole word elsewhere in the file' do
+      write(app, 'symbols.txt', "#{cut_after(33, symbol)}SecretBox\n#{fragment}\n")
+
+      output, status = scan(app, baseline: empty_baseline(dir))
+
+      expect(status.exitstatus).to eq(1), output
+      expect(output).to include("UNAPPROVED  Box  #{ShippedSecrets.digest(fragment)}  demo.app/symbols.txt")
+    end
   end
 
   it 'finds the same complete line in plain and UTF-16 resources' do
