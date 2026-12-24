@@ -4,7 +4,7 @@ require 'json'
 require 'open3'
 require_relative 'standalone'
 
-# Prepare text for the detectors from shipped Apple binary formats.
+# Prepare text for the detectors from shipped binary formats.
 module ShippedSecrets
   MACH_O_MAGICS = ["\xCF\xFA\xED\xFE", "\xCE\xFA\xED\xFE", "\xCA\xFE\xBA\xBE"].map(&:b).freeze
   # ASCII credential text can also appear as alternating printable and NUL bytes in UTF-16.
@@ -14,9 +14,10 @@ module ShippedSecrets
 
   module_function
 
-  def binary_format(path)
+  def binary_format(path, android: false)
     header = File.binread(path, 8).to_s
-    return :mach_o if MACH_O_MAGICS.include?(header.byteslice(0, 4))
+    return :android_binary if android && header.start_with?("\x7fELF", "dex\n")
+    return :mach_o if !android && MACH_O_MAGICS.include?(header.byteslice(0, 4))
 
     return :binary_plist if header == 'bplist00'
 
@@ -55,12 +56,12 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def prepare_dumps(root, dumps_dir, opaque: Set.new, &observe)
+  def prepare_dumps(root, dumps_dir, opaque: Set.new, files: shipped_files(root), android: false, &observe)
     sources = {}
     plists = {}
-    shipped_files(root).each_with_index do |path, index|
-      case binary_format(path)
-      when :mach_o
+    files.each_with_index do |path, index|
+      case binary_format(path, android: android)
+      when :mach_o, :android_binary
         dump = File.join(dumps_dir, "#{index}.txt")
         dump_strings(path, dump) { |value| observe&.call(path, value) }
         sources[dump] = path
