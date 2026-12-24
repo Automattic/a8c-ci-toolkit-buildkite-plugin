@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-- `scan_shipped_secrets` no longer reports part of a longer word, such as a Swift symbol, that TruffleHog cut at the edge of a chunk. [#292]
+- `scan_shipped_secrets` ignores false Box and Zendesk matches caused by TruffleHog splitting a word across chunks. [#292]
 
 ### Internal Changes
 
