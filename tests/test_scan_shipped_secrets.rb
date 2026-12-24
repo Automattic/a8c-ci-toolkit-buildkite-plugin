@@ -93,6 +93,21 @@ context 'scan_shipped_secrets building blocks' do
     expect(ShippedSecrets.reject_cut_words([plain], opaque: Set[path])).to eq([plain])
   end
 
+  it 'keeps unlisted detectors and unexpected match lengths at a chunk edge' do
+    value = 'a' * 32
+    at_edge = lambda do |raw|
+      path = write(dir, "resource-#{raw.size}", "#{' ' * (ShippedSecrets::CHUNK_SIZE - 1)}Z#{raw} ")
+      { 'DetectorName' => 'Box', 'DecoderName' => 'PLAIN', 'Raw' => raw,
+        'SourceMetadata' => { 'Data' => { 'Filesystem' => { 'file' => path } } } }
+    end
+    result = at_edge.call(value)
+    unknown = result.merge('DetectorName' => 'Other')
+    shorter = at_edge.call(value.chop)
+    combined = result.merge('RawV2' => "#{value}:second-part")
+
+    expect(ShippedSecrets.reject_cut_words([result, unknown, shorter, combined])).to eq([unknown, shorter, combined])
+  end
+
   it 'retains an engine finding when a packaged resource cannot be confirmed' do
     path = write(dir, 'resource.zip', "PK\x03\x04truncated")
     key = ShippedSecretsFixtures::FAKE_HEX_KEY

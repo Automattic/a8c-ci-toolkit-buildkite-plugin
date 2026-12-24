@@ -1,0 +1,9 @@
+# How to interpret TruffleHog results for built-in and custom detectors.
+# Set whole_word_bytes only when the entire match has a fixed byte length
+# and requires a word boundary at both ends. Keep all other chunk matches.
+# Prefer another detector only for an identical value in the same file.
+Box:
+  whole_word_bytes: 32
+ZendeskShapedToken:
+  whole_word_bytes: 40
+  prefer: BareHexKey

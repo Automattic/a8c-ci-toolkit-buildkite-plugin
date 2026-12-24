@@ -6,15 +6,11 @@ module ShippedSecrets
   CHUNK_SIZE = 10 * 1024
   PEEK_SIZE = 3 * 1024
 
-  # Only these patterns require word boundaries at both ends of a fixed-length key.
-  # Other detectors can legitimately match inside a word, or need a keyword outside the overlap.
-  WORD_DETECTORS = %w[Box ZendeskShapedToken].freeze
-
   module_function
 
   # `opaque` files are skipped: the engine may have unpacked them, so its chunks don't line up with their bytes.
   def reject_cut_words(results, opaque: Set.new)
-    by_file = results.select { |result| literal_match?(result) }.group_by { |result| result.dig('SourceMetadata', 'Data', 'Filesystem', 'file') }
+    by_file = results.select { |result| chunk_filter_candidate?(result) }.group_by { |result| result.dig('SourceMetadata', 'Data', 'Filesystem', 'file') }
     cut = by_file.flat_map do |file, matches|
       next [] if opaque.include?(file)
 
@@ -25,9 +21,11 @@ module ShippedSecrets
     results - cut
   end
 
-  # Whether the reported value appears in the file as is, rather than decoded or assembled from parts.
-  def literal_match?(result)
-    result['DecoderName'] == 'PLAIN' && WORD_DETECTORS.include?(detector_name(result)) && secret(result) == result['Raw']
+  # Only a plain, single-part match of the expected length can be checked against the file bytes.
+  def chunk_filter_candidate?(result)
+    return false unless result['DecoderName'] == 'PLAIN' && secret(result) == result['Raw']
+
+    DETECTOR_RULES.dig(detector_name(result), 'whole_word_bytes') == result['Raw'].bytesize
   end
 
   # Keep the finding if any occurrence is a complete word or the cuts cannot explain every report.

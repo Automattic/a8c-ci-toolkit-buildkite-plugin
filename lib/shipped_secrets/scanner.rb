@@ -6,6 +6,7 @@ require 'find'
 require 'json'
 require 'open3'
 require 'tmpdir'
+require 'yaml'
 require_relative 'binary_inputs'
 require_relative 'chunk_edges'
 require_relative 'package'
@@ -14,6 +15,7 @@ require_relative 'trufflehog'
 # Finds credentials in what an .xcarchive, an .ipa, a built .app or a .pkg installer ships, reporting each by digest so its value never reaches the log.
 module ShippedSecrets
   DETECTORS = File.join(__dir__, 'detectors.yml')
+  DETECTOR_RULES = YAML.safe_load_file(File.join(__dir__, 'detector_rules.yml')).freeze
 
   Finding = Struct.new(:detector, :digest, :path, keyword_init: true) do
     def to_s
@@ -123,7 +125,9 @@ module ShippedSecrets
     uri_credentials = values.filter_map { |name, value, path| [path, http_credential(value)] if name == 'URI' }.to_set
     values.filter_map do |name, value, path|
       next if name == 'URLWithCredentials' && uri_credentials.include?([path, http_credential(value)])
-      next if name == 'ZendeskShapedToken' && values.include?(['BareHexKey', value, path])
+
+      preferred = DETECTOR_RULES.dig(name, 'prefer')
+      next if preferred && values.include?([preferred, value, path])
 
       Finding.new(detector: name, digest: digest(value), path: path.delete_prefix("#{root}/"))
     end

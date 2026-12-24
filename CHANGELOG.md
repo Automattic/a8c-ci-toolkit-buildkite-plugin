@@ -42,7 +42,7 @@ _None._
 
 ### Bug Fixes
 
-- `scan_shipped_secrets` ignores false Box and Zendesk matches caused by TruffleHog splitting a word across chunks. [#292]
+- `scan_shipped_secrets` filters false positives at TruffleHog chunk boundaries for detectors configured to match fixed-length words. [#292]
 
 ### Internal Changes
 
