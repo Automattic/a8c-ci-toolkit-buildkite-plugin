@@ -70,12 +70,13 @@ context 'scan_shipped_secrets building blocks' do
   it 'discards a value only when chunks that cut its word account for every report' do
     edge = ShippedSecrets::CHUNK_SIZE + ShippedSecrets::PEEK_SIZE
     cut_at_end = "#{' ' * (edge - 5)}valueTail"
-    cut_at_start = "#{' ' * (ShippedSecrets::CHUNK_SIZE - 4)}Headvalue "
+    cut_at_start = "#{' ' * (ShippedSecrets::CHUNK_SIZE - 4)}Headvalue"
 
     overlap = 'a' * ShippedSecrets::PEEK_SIZE
     expect(ShippedSecrets.cut_word?("#{' ' * ShippedSecrets::CHUNK_SIZE}#{overlap}Tail", overlap, 1)).to be false
     expect(ShippedSecrets.cut_word?(cut_at_end, 'value', 1)).to be true
     expect(ShippedSecrets.cut_word?(cut_at_start, 'value', 1)).to be true
+    expect(ShippedSecrets.cut_word?("#{cut_at_start}Tail", 'value', 1)).to be false
     expect(ShippedSecrets.cut_word?(cut_at_end, 'value', 2)).to be false
     expect(ShippedSecrets.cut_word?(" #{cut_at_end}", 'value', 1)).to be false
     expect(ShippedSecrets.cut_word?("#{cut_at_end} value", 'value', 1)).to be false

@@ -42,6 +42,8 @@ module ShippedSecrets
       joined_before = offset.positive? && word_continues?(bytes, offset)
       joined_after = word_continues?(bytes, finish)
       return false unless joined_before || joined_after
+      # A chunk edge can supply only one of the two required word boundaries.
+      next if joined_before && joined_after
 
       cuts << (offset / CHUNK_SIZE) if joined_before && (offset % CHUNK_SIZE).zero?
       cuts << ((finish / CHUNK_SIZE) - 1) if joined_after && finish > CHUNK_SIZE && finish % CHUNK_SIZE == PEEK_SIZE
