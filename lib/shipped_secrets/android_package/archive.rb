@@ -14,12 +14,16 @@ module ShippedSecrets
         'UNZIPOPT' => nil, 'ZIPINFO' => nil, 'ZIPINFOOPT' => nil
       }.freeze
 
+      # @param path [String] path to the source APK or Android App Bundle (AAB)
+      # @param scratch [String] existing temporary directory where the archive is copied as `input.zip`
       def initialize(path, scratch)
         @scratch = scratch
         # A literal archive operand avoids Info-ZIP's own wildcard expansion.
         FileUtils.copy_file(path, File.join(scratch, 'input.zip'))
       end
 
+      # @return [Hash{String => Array<Integer>}] file paths in central directory order,
+      #   each mapped to `[uncompressed size in bytes, CRC-32]`
       def members
         names = stored_names
         rows = list('unzip', '-vqq').split("\n")
@@ -38,6 +42,11 @@ module ShippedSecrets
 
       # unzip -p emits members in central-directory order. Check each boundary and
       # checksum before using that member's name, even when two members have the same size.
+      #
+      # @param entries [Array<AndroidPackage::Entry>] files to write to their target paths, in {#members} order
+      # @param bundle [Boolean] true for an AAB, false for an APK
+      # @param include_tables [Boolean] whether to include each module's `resources.pb` when extracting an AAB
+      # @return [void]
       def extract(entries, bundle:, include_tables:)
         args = ['unzip', '-p', '-P', '', 'input.zip']
         if bundle
