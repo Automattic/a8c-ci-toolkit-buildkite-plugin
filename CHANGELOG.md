@@ -38,15 +38,25 @@ _None._
 
 ### New Features
 
+_None._
+
+### Bug Fixes
+
+_None._
+
+### Internal Changes
+
+_None._
+
+## 8.5.0
+
+### New Features
+
 - `scan_shipped_secrets` can now check Android APKs and App Bundles against an app’s shipped-credentials baseline using the Android SDK’s `aapt2`. The scanner exits with code 2 if it cannot reliably read DEX strings or compiled resources. [#280]
 
 ### Bug Fixes
 
 - `scan_shipped_secrets` filters false positives at TruffleHog chunk boundaries for detectors configured to match fixed-length words. [#292]
-
-### Internal Changes
-
-_None._
 
 ## 8.4.0
 
