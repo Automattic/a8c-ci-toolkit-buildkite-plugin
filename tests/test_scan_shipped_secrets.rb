@@ -1317,6 +1317,39 @@ context 'scan_shipped_secrets on Android' do
     expect(output).not_to include('private-data')
   end
 
+  it 'rejects invalid DEX lengths, missing terminators and overlapping strings' do
+    data = fixture_dex(ShippedSecretsFixtures::FAKE_TOKEN)
+    first = data.unpack1('x112V')
+    malformed = [
+      data.dup.tap { |bytes| bytes.setbyte(first, 119) },
+      data.dup.tap { |bytes| bytes.setbyte(-1, 120) },
+      data.dup.tap { |bytes| bytes[116, 4] = [first + 1].pack('V') }
+    ]
+    malformed.each do |bytes|
+      package = write_zip(File.join(dir, 'bad.apk'), { 'AndroidManifest.xml' => '', 'classes.dex' => bytes })
+      output, status = scan_with_stub_aapt2(package)
+      expect(status.exitstatus).to eq(2), output
+      expect(output).to include('classes.dex', 'Invalid DEX string')
+      expect(output).not_to include(ShippedSecretsFixtures::FAKE_TOKEN)
+    end
+  end
+
+  it 'keeps ordinary assets whose first four bytes resemble DEX or binary XML' do
+    entries = { 'AndroidManifest.xml' => 'manifest', 'assets/words.txt' => "dex\nordinary\n",
+                'assets/data.bin' => "\x03\x00\x08\x00ordinary", 'assets/short.bin' => "\x03\0\x08\0",
+                'assets/small.bin' => [3, 8, 7].pack('vvV') }
+    package = write_zip(File.join(dir, 'assets.apk'), entries)
+    allow(ShippedSecrets).to receive(:find_aapt2).and_return('/bin/echo')
+    root = File.join(dir, 'payload')
+    Dir.mkdir(root)
+    paths = ShippedSecrets::AndroidPackage.new(package, root).prepare.invert
+    entries.keys.grep(%r{\Aassets/}).each do |name|
+      file = paths.fetch(name)
+      expect(File.binread(file)).to eq(entries.fetch(name))
+      expect(ShippedSecrets.binary_format(file, android: true)).to be_nil
+    end
+  end
+
   it 'fails closed on an encrypted APK entry' do
     write(dir, 'AndroidManifest.xml', 'private-data')
     system('zip', '-q', '-P', 'public-test-fixture', 'locked.apk', 'AndroidManifest.xml', chdir: dir, exception: true)
@@ -1397,6 +1430,93 @@ context 'scan_shipped_secrets on Android' do
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('aapt2 dump xmlstrings failed', 'AndroidManifest.xml')
     expect(output).not_to include('private-pool-value', 'raw-resource-content')
+  end
+
+  it 'rejects ambiguous pool indices when a multiline value looks like the next string' do
+    package = write_zip(File.join(dir, 'bad.apk'), { 'AndroidManifest.xml' => 'manifest' })
+    output, status = scan_with_stub_aapt2(package, <<~SH)
+      if [ "$2" = xmlstrings ]; then
+        echo 'String pool of 2 unique UTF-8 non-sorted strings, 2 entries and 0 styles using 64 bytes:'
+        echo 'String #0 : first'
+        echo 'String #1 : continuation'
+        echo 'String #1 : #{ShippedSecretsFixtures::FAKE_HEX_KEY}'
+      fi
+    SH
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('Ambiguous aapt2 string pool', 'AndroidManifest.xml')
+    expect(output).not_to include(ShippedSecretsFixtures::FAKE_HEX_KEY)
+  end
+
+  it 'identifies the package and shipped module when an Android plist fails to decode' do
+    entries = { 'BundleConfig.pb' => '', 'base/manifest/AndroidManifest.xml' => 'manifest',
+                'feature/manifest/AndroidManifest.xml' => 'manifest',
+                'base/assets/Settings.plist' => '<plist><string>ok</string></plist>',
+                'feature/assets/Settings.plist' => 'bplist00private-data' }
+    package = write_zip(File.join(dir, 'app.aab'), entries)
+    output, status = scan_with_stub_aapt2(package, <<~SH)
+      if [ "$2" = xmlstrings ]; then
+        for file in "$@"; do
+          case "$file" in
+            *.zip) echo 'String pool of 0 unique UTF-8 non-sorted strings, 0 entries and 0 styles using 28 bytes:' ;;
+          esac
+        done
+      fi
+    SH
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('app.aab', 'Could not decode binary plist', 'feature/assets/Settings.plist')
+    expect(output).not_to include('base/assets/Settings.plist', 'private-data', 'shipped-secrets')
+  end
+
+  it 'requires APK XML declared by the resource table to decode even if its header is damaged' do
+    entries = { 'AndroidManifest.xml' => 'manifest', 'resources.arsc' => 'table', 'res/a.xml' => 'damaged' }
+    package = write_zip(File.join(dir, 'damaged.apk'), entries)
+    output, status = scan_with_stub_aapt2(package, <<~SH)
+      case "$2" in
+        resources) echo '      () (file) res/a.xml type=XML' ;;
+        strings) echo 'String pool of 0 unique UTF-8 non-sorted strings, 0 entries and 0 styles using 28 bytes:' ;;
+        xmltree) unzip -p "$5" AndroidManifest.xml | grep -q '^manifest$' || exit 1 ;;
+      esac
+    SH
+    expect(status.exitstatus).to eq(2), output
+    expect(output).to include('aapt2 dump xmltree failed', 'res/a.xml')
+  end
+
+  it 'scans padded binary XML even when the APK resource table does not identify it' do
+    skip 'trufflehog is not installed' unless trufflehog_available?
+    aapt2 = ShippedSecrets.find_aapt2
+    skip 'aapt2 is not installed' unless aapt2 || ENV['ANDROID_SCANNER_REQUIRED']
+    expect(aapt2).not_to be_nil
+
+    compiled = compile_resources(dir, ShippedSecretsFixtures::FAKE_TOKEN, aapt2, false)
+    xml = File.binread(File.join(compiled, 'res/xml/test.xml'))
+    entries = { 'AndroidManifest.xml' => File.binread(File.join(compiled, 'AndroidManifest.xml')),
+                'assets/config.xml' => "#{xml}\0", 'r/a.xml' => "#{xml}\0\0\0\0" }
+    package = write_zip(File.join(dir, 'padded.apk'), entries)
+    output, status = scan(package, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    digest = ShippedSecrets.digest(AndroidFixture::RESOURCE_KEY)
+    expect(output).to include("BareHexKey  #{digest}  assets/config.xml", "BareHexKey  #{digest}  r/a.xml")
+    expect(output).not_to include(AndroidFixture::RESOURCE_KEY)
+  end
+
+  it 'reports the same findings before and after aligning and signing a compressed APK' do
+    skip 'trufflehog is not installed' unless trufflehog_available?
+    aapt2 = ShippedSecrets.find_aapt2
+    skip 'aapt2 is not installed' unless aapt2
+
+    tools = File.dirname(aapt2)
+    skip 'full Android Build Tools are not installed' unless %w[zipalign apksigner].all? { |tool| File.executable?(File.join(tools, tool)) }
+    skip 'keytool is not installed' unless system('keytool', '-help', out: File::NULL, err: File::NULL)
+
+    compile_resources(dir, ShippedSecretsFixtures::FAKE_TOKEN, aapt2, false)
+    sign_apk(dir, tools)
+    unsigned, signed = %w[unsigned.apk signed.apk].map do |name|
+      output, status = scan(File.join(dir, name), baseline: empty_baseline(dir))
+      expect(status.exitstatus).to eq(1), output
+      output.lines.grep(/^  UNAPPROVED /)
+    end
+    expect(unsigned.join).to include("BareHexKey  #{ShippedSecrets.digest(AndroidFixture::RESOURCE_KEY)}  resources.arsc")
+    expect(signed).to match_array(unsigned)
   end
 
   it 'groups identical internal paths by APK and keeps path approvals relative to each APK' do

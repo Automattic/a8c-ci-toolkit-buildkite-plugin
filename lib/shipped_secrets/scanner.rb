@@ -91,7 +91,7 @@ module ShippedSecrets
       each_standalone_value(value) { |detector, line| values << [detector, line, path] }
     end
     paths = android&.prepare(&collect) || shipped_files(root).to_h { |file| [file, trufflehog_path(file.delete_prefix("#{root}/"))] }
-    sources = prepare_dumps(root, dumps_dir, opaque: opaque, files: paths.keys, android: !android.nil?) do |file, value|
+    sources = prepare_dumps(root, dumps_dir, opaque: opaque, paths: paths, android: !android.nil?) do |file, value|
       collect.call(paths.fetch(file), value)
     end
 

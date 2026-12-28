@@ -64,20 +64,33 @@ module AndroidFixture
     end
   end
 
+  # Keep AAPT2's compression choices and use a disposable key for the APK signing block.
+  def sign_apk(dir, tools)
+    File.rename(File.join(dir, 'resources.zip'), File.join(dir, 'unsigned.apk'))
+    system(File.join(tools, 'zipalign'), '4', 'unsigned.apk', 'aligned.apk', chdir: dir, exception: true)
+    system('keytool', '-genkeypair', '-storetype', 'PKCS12', '-keystore', 'test.p12', '-storepass', 'fixture', '-alias', 'test',
+           '-keyalg', 'RSA', '-dname', 'CN=Scan fixture', '-validity', '1', chdir: dir, exception: true)
+    signer = File.join(tools, 'apksigner')
+    system(signer, 'sign', '--ks', 'test.p12', '--ks-pass', 'pass:fixture', '--min-sdk-version', '24',
+           '--v1-signing-enabled', 'false', '--out', 'signed.apk', 'aligned.apk', chdir: dir, exception: true)
+    system(signer, 'verify', '--min-sdk-version', '24', 'signed.apk', chdir: dir, exception: true)
+  end
+
   def fixture_dex(token)
     # Separate the detector keyword from its value by more than one scanner chunk, as in a sorted DEX pool.
-    strings = [ShippedSecretsFixtures::FAKE_HEX_KEY, token, "sk_live_#{token[0, 24]}#{' ' * 16}", 't' * 32_768, 'zendesk'].sort
+    strings = [ShippedSecretsFixtures::FAKE_HEX_KEY, token, "sk_live_#{token[0, 24]}#{' ' * 16}", 't' * 32_768, 'zendesk', '日本語'].sort
     data = "\0".b * (112 + (4 * strings.size))
     data[0, 8] = "dex\n039\0"
     data[56, 8] = [strings.size, 112].pack('V2')
     strings.each_with_index do |value, index|
       data[112 + (4 * index), 4] = [data.bytesize].pack('V')
-      length = value.bytesize
+      # These fixture strings contain only BMP characters, one UTF-16 unit each.
+      length = value.length
       while length >= 128
         data << ((length & 127) | 128)
         length >>= 7
       end
-      data << length << value << "\0"
+      data << length << value.b << "\0"
     end
     data[32, 12] = [data.bytesize, 112, 0x12345678].pack('V3')
     data

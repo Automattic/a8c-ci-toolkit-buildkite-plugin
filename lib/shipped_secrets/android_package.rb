@@ -114,39 +114,40 @@ module ShippedSecrets
     def prepare_tables(tables, paths)
       tables.each do |entry|
         @resources.dump_table(entry, paths.fetch(entry.manifest))
-        record_compiled_xml(entry.target, entry.path.split('/').first) if @bundle
+        record_compiled_xml(entry.target, entry.path.delete_suffix(entry.relative))
       end
     end
 
     def compiled_xml?(entry, binary_xml)
-      return true if entry.path == entry.manifest || binary_xml
+      return true if entry.path == entry.manifest || binary_xml || @compiled_xml.include?(entry.path)
 
-      @bundle && (@compiled_xml.include?(entry.path) || entry.relative.match?(%r{\Ares/(?!raw(?:-|/))[^/]+/.*\.xml\z}))
+      @bundle && entry.relative.match?(%r{\Ares/(?!raw(?:-|/))[^/]+/.*\.xml\z})
     end
 
     def prepare_entries(entries)
       xml = []
       entries.each do |entry|
         header = File.binread(entry.target, 8).to_s
-        binary_xml = header.start_with?("\x03\0\x08\0")
+        # Android allows trailing bytes after the declared binary XML chunk.
+        binary_xml = header.start_with?("\x03\0\x08\0") && header.unpack1('x4V').to_i.between?(8, entry.size)
         if compiled_xml?(entry, binary_xml)
           xml << [entry, @bundle && !binary_xml]
-        elsif header.start_with?("dex\n") || entry.relative.match?(%r{\A(?:dex/)?classes\d*\.dex\z})
+        elsif header.match?(Dex::MAGIC) || entry.relative.match?(%r{\A(?:dex/)?classes\d*\.dex\z})
           Dex.normalize(entry)
         end
       end
       @resources.dump_xml(xml)
     end
 
-    def record_compiled_xml(target, mod)
+    def record_compiled_xml(target, prefix)
       File.foreach(target, mode: 'rb') do |line|
-        match = /^\s*\(.*?\) \(file\) (.+?) type=protoXML(?:\s|$)/n.match(line)
+        match = /^\s*\(.*?\) \(file\) (.+?) type=(?:proto)?XML(?:\s|$)/n.match(line)
         next unless match
 
         path = match[1].force_encoding(Encoding::UTF_8)
         raise Error, 'Invalid compiled XML path' unless path.valid_encoding?
 
-        @compiled_xml << "#{mod}/#{path}"
+        @compiled_xml << "#{prefix}#{path}"
       end
     end
   end

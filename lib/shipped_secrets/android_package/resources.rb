@@ -85,10 +85,21 @@ module ShippedSecrets
           end
           return false unless path
 
-          index += 1 if line.delete_prefix!("String ##{index} : ")
-          @observe.call(path, line)
+          index = observe_pool_line(path, line, index)
         end
         paths.empty? && index == count
+      end
+
+      # A continuation can look like the next index. A repeated or skipped
+      # index would leave a real value prefixed and hide standalone findings.
+      def observe_pool_line(path, line, index)
+        if line.delete_prefix!("String ##{index} : ")
+          index += 1
+        elsif line.match?(/\AString #\d+ : /)
+          raise Error, "Ambiguous aapt2 string pool for #{path.inspect}"
+        end
+        @observe.call(path, line)
+        index
       end
     end
   end
