@@ -1336,13 +1336,14 @@ context 'scan_shipped_secrets on Android' do
 
   it 'keeps ordinary assets whose first four bytes resemble DEX or binary XML' do
     entries = { 'AndroidManifest.xml' => 'manifest', 'assets/words.txt' => "dex\nordinary\n",
-                'assets/data.bin' => "\x03\x00\x08\x00ordinary" }
+                'assets/data.bin' => "\x03\x00\x08\x00ordinary", 'assets/short.bin' => "\x03\0\x08\0",
+                'assets/small.bin' => [3, 8, 7].pack('vvV') }
     package = write_zip(File.join(dir, 'assets.apk'), entries)
     allow(ShippedSecrets).to receive(:find_aapt2).and_return('/bin/echo')
     root = File.join(dir, 'payload')
     Dir.mkdir(root)
     paths = ShippedSecrets::AndroidPackage.new(package, root).prepare.invert
-    %w[assets/words.txt assets/data.bin].each do |name|
+    entries.keys.grep(%r{\Aassets/}).each do |name|
       file = paths.fetch(name)
       expect(File.binread(file)).to eq(entries.fetch(name))
       expect(ShippedSecrets.binary_format(file, android: true)).to be_nil
@@ -1478,6 +1479,24 @@ context 'scan_shipped_secrets on Android' do
     SH
     expect(status.exitstatus).to eq(2), output
     expect(output).to include('aapt2 dump xmltree failed', 'res/a.xml')
+  end
+
+  it 'scans padded binary XML even when the APK resource table does not identify it' do
+    skip 'trufflehog is not installed' unless trufflehog_available?
+    aapt2 = ShippedSecrets.find_aapt2
+    skip 'aapt2 is not installed' unless aapt2 || ENV['ANDROID_SCANNER_REQUIRED']
+    expect(aapt2).not_to be_nil
+
+    compiled = compile_resources(dir, ShippedSecretsFixtures::FAKE_TOKEN, aapt2, false)
+    xml = File.binread(File.join(compiled, 'res/xml/test.xml'))
+    entries = { 'AndroidManifest.xml' => File.binread(File.join(compiled, 'AndroidManifest.xml')),
+                'assets/config.xml' => "#{xml}\0", 'r/a.xml' => "#{xml}\0\0\0\0" }
+    package = write_zip(File.join(dir, 'padded.apk'), entries)
+    output, status = scan(package, baseline: empty_baseline(dir))
+    expect(status.exitstatus).to eq(1), output
+    digest = ShippedSecrets.digest(AndroidFixture::RESOURCE_KEY)
+    expect(output).to include("BareHexKey  #{digest}  assets/config.xml", "BareHexKey  #{digest}  r/a.xml")
+    expect(output).not_to include(AndroidFixture::RESOURCE_KEY)
   end
 
   it 'reports the same findings before and after aligning and signing a compressed APK' do

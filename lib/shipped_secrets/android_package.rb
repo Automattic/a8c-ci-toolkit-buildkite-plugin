@@ -128,8 +128,8 @@ module ShippedSecrets
       xml = []
       entries.each do |entry|
         header = File.binread(entry.target, 8).to_s
-        # A binary XML chunk declares its full byte size after the type and header size.
-        binary_xml = header.start_with?("\x03\0\x08\0") && header.unpack1('x4V') == entry.size
+        # Android allows trailing bytes after the declared binary XML chunk.
+        binary_xml = header.start_with?("\x03\0\x08\0") && header.unpack1('x4V').to_i.between?(8, entry.size)
         if compiled_xml?(entry, binary_xml)
           xml << [entry, @bundle && !binary_xml]
         elsif header.match?(Dex::MAGIC) || entry.relative.match?(%r{\A(?:dex/)?classes\d*\.dex\z})
