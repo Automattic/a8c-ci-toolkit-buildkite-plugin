@@ -42,4 +42,4 @@ steps:
     # `bin/` from this checkout rather than the plugin, so that a PR changing the helper also tests it here
     command: PATH="$$PWD/bin:$$PATH" buildkite-pipeline-upload .buildkite/pipeline-tests.yml
     agents:
-      queue: upload
+      queue: upload-staging
