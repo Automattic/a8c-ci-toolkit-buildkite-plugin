@@ -1,45 +1,30 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/buildkite/pipeline-schema/main/schema.json
 ---
 
-# For convenience with the many install_swiftpm_dependencies steps, we declare agents and env for macOS in the root, then specialize the fewer remaining steps
+# Throwaway test of Elastic CI Stack v7 on `default-staging`. Not meant to be merged.
 agents:
-  queue: mac
-env:
-  IMAGE_ID: $IMAGE_ID
+  queue: default-staging
 
 steps:
-  - label: ":sleuth_or_spy: Lint"
-    command: make lint
-    notify:
-      - github_commit_status:
-          context: Lint
-    agents:
-      queue: default
+  - label: "Out of memory in a container"
+    command: |
+      uname -r; free -m | head -2
+      echo "job oom_score_adj: $$(cat /proc/self/oom_score_adj)"
+      docker run --rm public.ecr.aws/docker/library/python:3.13-slim python3 -c 'x = [b"x" * (256 << 20) for _ in range(200)]' || echo "container exit code: $$?"
+      sleep 20
+      echo "The agent is still running this job"
 
-  - label: ":microscope: Test"
-    command: make test
-    notify:
-      - github_commit_status:
-          context: Test
-    agents:
-      queue: default
+  - label: "Ignore the cancel signal"
+    # The timeout cancels the job the same way as a cancelled build
+    timeout_in_minutes: 1
+    command: |
+      trap 'echo "SIGTERM received at $$(date +%T)"' TERM
+      while true; do date +%T; sleep 1 || true; done
 
-  - label: ":danger: Danger - PR Check"
-    command: danger
-    key: danger
-    if: build.pull_request.id != null
-    retry:
-      manual:
-        permit_on_passed: true
-    notify:
-      - github_commit_status:
-          context: Danger - PR Check
-    agents:
-      queue: linter
-
-
-  - label: ":test_tube: Run Helpers Tests"
-    # `bin/` from this checkout rather than the plugin, so that a PR changing the helper also tests it here
-    command: PATH="$$PWD/bin:$$PATH" buildkite-pipeline-upload .buildkite/pipeline-tests.yml
-    agents:
-      queue: upload
+  - label: "Out of memory outside Docker"
+    command: |
+      echo "job oom_score_adj: $$(cat /proc/self/oom_score_adj)"
+      cat /proc/self/cgroup
+      python3 -c 'x = [b"x" * (256 << 20) for _ in range(200)]' || echo "process exit code: $$?"
+      sleep 20
+      echo "The agent is still running this job"
