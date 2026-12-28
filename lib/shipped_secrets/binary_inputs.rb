@@ -16,8 +16,11 @@ module ShippedSecrets
 
   def binary_format(path, android: false)
     header = File.binread(path, 8).to_s
-    return :android_binary if android && header.start_with?("\x7fELF", "dex\n")
-    return :mach_o if !android && MACH_O_MAGICS.include?(header.byteslice(0, 4))
+    if android
+      return :android_binary if header.start_with?("\x7fELF") || header.match?(AndroidPackage::Dex::MAGIC)
+    elsif MACH_O_MAGICS.include?(header.byteslice(0, 4))
+      return :mach_o
+    end
 
     return :binary_plist if header == 'bplist00'
 
@@ -56,9 +59,10 @@ module ShippedSecrets
   end
 
   # rubocop:disable-next Metrics/CyclomaticComplexity, Metrics/PerceivedComplexity
-  def prepare_dumps(root, dumps_dir, opaque: Set.new, files: shipped_files(root), android: false, &observe)
+  def prepare_dumps(root, dumps_dir, opaque: Set.new, paths: nil, android: false, &observe)
     sources = {}
     plists = {}
+    files = paths&.keys || shipped_files(root)
     files.each_with_index do |path, index|
       case binary_format(path, android: android)
       when :mach_o, :android_binary
@@ -78,7 +82,7 @@ module ShippedSecrets
     end
     return sources if plists.empty?
 
-    decode_plists(plists, root)
+    decode_plists(plists, root, android_paths: android ? paths : nil)
     plists.each do |directory, path|
       write_plist_strings(directory) { |value| observe&.call(path, value) }
       Dir.each_child(directory) do |name|
@@ -90,7 +94,7 @@ module ShippedSecrets
     sources
   end
 
-  def decode_plists(plists, root)
+  def decode_plists(plists, root, android_paths: nil)
     helper = File.join(__dir__, 'dump_binary_plists.py')
     failed_dump, _, status = Open3.capture3('python3', '-I', helper, stdin_data: JSON.generate(plists))
     return if status.success?
@@ -102,6 +106,8 @@ module ShippedSecrets
              else
                xml ? 'Could not decode XML plist' : 'Could not decode binary plist'
              end
+    raise AndroidPackage::Error, "#{reason}: #{android_paths.fetch(path, 'unknown entry').inspect}" if android_paths
+
     raise "#{reason}: #{path}"
   end
 
